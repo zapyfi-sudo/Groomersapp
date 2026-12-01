@@ -179,7 +179,10 @@ export const en: Translations = {
     noSavedAccounts: 'No other accounts saved on this device.',
     createAdditionalBusiness: 'Create a new independent business',
     registeringInCloud: 'Registering business in the cloud...',
-    loginExistingTab: 'Sign In'
+    loginExistingTab: 'Sign In',
+    supportTitle: 'Support',
+    supportDesc: 'Need help? Chat directly with our team on WhatsApp.',
+    supportBtn: 'Support'
   },
 
   setup: {
@@ -281,7 +284,10 @@ export const en: Translations = {
     serviceStartedToast: 'Service started. Sale recorded automatically.',
     aptConfirmedToast: 'Appointment confirmed successfully.',
     aptCancelledToast: 'Appointment cancelled.',
-    aptCompletedToast: 'Appointment marked as completed.'
+    aptCompletedToast: 'Appointment marked as completed.',
+    noAssignedTimeShort: 'No set time',
+    arrivalOrderBadge: 'Walk-in / arrival order',
+    dailyQuotaRemainingSummary: 'Today spots: {occupied}/{limit} ({remaining} left)'
   },
 
   inSalonView: {
@@ -306,7 +312,8 @@ export const en: Translations = {
     openProfileBtn: 'Open Profile',
     readyToast: 'Pet marked as ready for pickup!',
     deliveredToast: 'Service completed and pet handed over to owner.',
-    whatsappReadyMessage: 'Hi {tutorName}! 🐾 Great news from *{salonName}*: *{petName}* is all clean, groomed, and ready for pickup! ✨'
+    whatsappReadyMessage: 'Hi {tutorName}! 🐾 Great news from *{salonName}*: *{petName}* is all clean, groomed, and ready for pickup! ✨',
+    arrivalOrderValue: 'Arrival order'
   },
 
   clientsView: {
@@ -582,6 +589,19 @@ export const en: Translations = {
     googleMapsPlacePlaceholder: 'e.g. Across from Central Park',
     openInMaps: 'Open in Maps',
     businessHours: 'Business Hours',
+    specificTimeBookingLabel: 'Bookings with specific time slots',
+    specificTimeBookingDesc: 'Let clients choose a specific time slot for their appointment',
+    dailyQuotaModeTitle: 'Daily booking quota mode',
+    dailyQuotaModeDesc: 'Clients can book a date without picking a specific time. Appointments are served on a first-come, first-served basis.',
+    dailyMaxAppointmentsLabel: 'Max bookings per day',
+    dailyMaxAppointmentsHint: 'Maximum number of appointments allowed on each working day.',
+    dailyQuotaUnit: 'spots per day',
+    perDayQuotaOptionalLabel: 'Customize daily quota by weekday (optional)',
+    perDayQuotaHint: 'Leave a day unset to use the default daily quota.',
+    generalHoursToggleLabel: 'Show general operating hours on booking link (optional)',
+    generalHoursToggleHint: 'Informational only; clients will still book without choosing a time.',
+    generalOpenTimeLabel: 'General opening time',
+    generalCloseTimeLabel: 'General closing time',
     activeDaysLabel: 'Working days',
     workingDaysSummaryLabel: 'Working days summary text',
     openTimeLabel: 'Opening time',
@@ -946,7 +966,17 @@ export const en: Translations = {
     errMissingTutor: 'Please enter the owner name.',
     errMissingPhone: 'Please enter a contact phone / WhatsApp.',
     errMissingPet: 'Please enter the pet name.',
-    errMissingBreed: 'Please enter the pet breed.'
+    errMissingBreed: 'Please enter the pet breed.',
+    arrivalOrderModeBanner: 'Arrival order mode',
+    arrivalOrderModeDesc: 'This business uses daily quotas without fixed time slots. Pets are served in order of arrival.',
+    spotsAvailableCount: '{count} spots available',
+    oneSpotAvailable: '1 spot available',
+    noSpotsAvailable: 'No spots available',
+    errNoDailyQuota: 'No more spots available for this date. Please choose another day.',
+    noAssignedTimeLabel: 'No assigned time',
+    arrivalOrderSubLabel: 'Arrival order',
+    arrivalOrderWhatsAppValue: 'Arrival order (no fixed time)',
+    dailyQuotaLabel: 'Daily quota ({occupied}/{limit})'
   },
 
   publicBooking: {
@@ -1035,7 +1065,23 @@ export const en: Translations = {
     beforePhotoOptDesc: 'Upload a photo of your pet so the groomer can see their coat before the session.',
     ageFieldLabel: 'Pet age',
     ageFieldPlaceholder: 'e.g. 2 years / 8 months',
-    weightFieldLabel: 'Approx. weight (kg)'
+    weightFieldLabel: 'Approx. weight (kg)',
+    stepDateOnly: '2. Date',
+    selectDateOnlyTitle: 'When would you like to visit?',
+    selectDateOnlySubtitle: 'Pick an available date. Pets are served in order of arrival.',
+    arrivalOrderNoticeTitle: 'Served by arrival order',
+    arrivalOrderNoticeDesc: 'Service is provided in order of arrival (no specific time assigned).',
+    generalHoursInfo: 'Operating hours:',
+    spotsAvailableLabel: '{count} spots available',
+    oneSpotAvailableLabel: '1 spot available',
+    noSpotsAvailableLabel: 'No spots available',
+    spotsShortBadge: '{count} spots',
+    oneSpotShortBadge: '1 spot',
+    fullShortBadge: 'Full',
+    errNoDailySpots: 'No spots remaining for this date. Please pick another day.',
+    summaryArrivalOrder: 'Arrival order',
+    dateOnlyLabel: 'Date:',
+    waBookingMessageArrivalOrder: 'Hi {salonName}! I just requested an online booking for my pet {petName} on {date} — arrival order ({serviceName}).'
   },
 
   publicReview: {

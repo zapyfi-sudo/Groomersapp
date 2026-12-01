@@ -28,6 +28,7 @@ import {
   getDocsFromCache,
   onSnapshot,
   writeBatch,
+  runTransaction,
   DocumentReference,
   DocumentSnapshot,
   Query,
@@ -51,6 +52,13 @@ import {
   isAppointmentActiveServiceOrCompleted,
   materializePetFromAppointment
 } from './syncHelpers';
+import {
+  toCalendarDateKey,
+  getDailyQuotaLimitForDate,
+  isSpecificTimeBookingEnabled,
+  isAppointmentConsumingQuota,
+  isDateMatching
+} from './scheduleUtils';
 
 const firebaseConfig = {
   projectId: (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_PROJECT_ID) || firebaseConfigRaw.projectId,
@@ -1316,23 +1324,35 @@ export async function fetchAppointmentsAndPetsFromFirestore(
   }
 }
 
+export interface FirestoreAppointmentResult {
+  success: boolean;
+  code?: 'DAILY_QUOTA_FULL' | 'CLOSED_DAY' | 'ERROR';
+  limit?: number;
+  occupied?: number;
+  remaining?: number;
+}
+
 /**
- * Adds an appointment to Firestore for a specific business.
+ * Adds an appointment to Firestore with atomic daily-quota concurrency control when
+ * useSpecificTimeBooking === false, using a Firestore transaction over dailyQuotas/{YYYY-MM-DD}.
  * IMPORTANT (Etapa 6): Does NOT prematurely create a client Pet or fabricated lastVisit for
  * pending, confirmed, or cancelled bookings. Only materializes a Pet record when the appointment
  * is actively in service ('en_salon' / 'por_retirar') or 'completado'.
  */
-export async function addAppointmentToFirestore(
+export async function addAppointmentToFirestoreWithResult(
   businessId: string,
   appointment: Appointment,
   petData?: Partial<Pet>
-): Promise<boolean> {
-  if (isQuotaExhausted()) return false;
+): Promise<FirestoreAppointmentResult> {
+  if (isQuotaExhausted()) return { success: false, code: 'ERROR' };
   try {
     const now = new Date().toISOString();
+    const dateKey = toCalendarDateKey(appointment.date) || now.split('T')[0];
 
-    // 1. Prepare appointment payload preserving full pet snapshot for deferred ficha creation
     const aptRef = doc(db, 'businesses', businessId, 'appointments', appointment.id);
+    const bizRef = doc(db, 'businesses', businessId);
+    const quotaRef = doc(db, 'businesses', businessId, 'dailyQuotas', dateKey);
+
     const appointmentPayload: Appointment = {
       ...appointment,
       businessId,
@@ -1345,26 +1365,98 @@ export async function addAppointmentToFirestore(
       appointmentPayload.status,
       appointmentPayload.statusLabel
     );
+    const materializedPet: Pet | null = shouldCreatePetFicha
+      ? materializePetFromAppointment(appointmentPayload, undefined, petData)
+      : null;
 
-    const writeTasks: Promise<any>[] = [
-      setDoc(aptRef, cleanFirestoreData(appointmentPayload), { merge: true })
-    ];
-
-    let materializedPet: Pet | null = null;
-    if (shouldCreatePetFicha) {
-      materializedPet = materializePetFromAppointment(appointmentPayload, undefined, petData);
-      const petRef = doc(db, 'businesses', businessId, 'pets', materializedPet.id);
-      writeTasks.push(setDoc(petRef, cleanFirestoreData(materializedPet), { merge: true }));
-    }
-
-    await Promise.all(writeTasks);
-
-    // 2. Atomically update parent business document with new appointment (and pet only if started/completed)
+    // Seed baseline active count on dateKey outside transaction in case dailyQuotas/{dateKey} was never created yet
+    let seededActiveCount = 0;
     try {
-      const bizRef = doc(db, 'businesses', businessId);
-      const bizSnap = await getDocFresh(bizRef);
-      if (bizSnap.exists()) {
-        const existingApts = (bizSnap.data()?.appointments as Appointment[]) || [];
+      const subSnap = await getDocsFresh(collection(db, 'businesses', businessId, 'appointments'));
+      const seen = new Set<string>();
+      subSnap.forEach((d) => {
+        const a = d.data() as Appointment;
+        if (!a || !isAppointmentConsumingQuota(a)) return;
+        const aKey = toCalendarDateKey(a.date);
+        if (aKey === dateKey || (!aKey && isDateMatching(a.date, appointment.date))) {
+          const aid = a.id || d.id;
+          if (!seen.has(aid)) {
+            seen.add(aid);
+            seededActiveCount++;
+          }
+        }
+      });
+    } catch {}
+
+    const txOutcome = await runTransaction(db, async (tx) => {
+      const bizSnap = await tx.get(bizRef);
+      const aptSnap = await tx.get(aptRef);
+      const quotaSnap = await tx.get(quotaRef);
+
+      const bizData = bizSnap.exists() ? (bizSnap.data() as FirestoreBusinessData) : null;
+      const bizConfig = bizData?.config;
+      const isDailyMode = bizConfig ? !isSpecificTimeBookingEnabled(bizConfig) : appointment.bookingMode === 'daily_quota';
+      const consumesSpot = isAppointmentConsumingQuota(appointmentPayload);
+      const alreadyExisted = aptSnap.exists();
+      const prevConsumed = alreadyExisted ? isAppointmentConsumingQuota(aptSnap.data() as Appointment) : false;
+
+      if (isDailyMode && consumesSpot && (!alreadyExisted || !prevConsumed)) {
+        const limit = getDailyQuotaLimitForDate(bizConfig, appointment.date || dateKey);
+        if (limit <= 0) {
+          return {
+            aborted: true as const,
+            code: 'CLOSED_DAY' as const,
+            limit: 0,
+            occupied: 0,
+            remaining: 0
+          };
+        }
+
+        // Compute fallback from parent doc appointments too if dailyQuotas doc doesn't exist yet
+        let baselineCount = seededActiveCount;
+        if (bizData && Array.isArray(bizData.appointments)) {
+          const parentCount = bizData.appointments.filter((a) => {
+            if (!isAppointmentConsumingQuota(a)) return false;
+            const aKey = toCalendarDateKey(a.date);
+            return aKey === dateKey || (!aKey && isDateMatching(a.date, appointment.date));
+          }).length;
+          baselineCount = Math.max(baselineCount, parentCount);
+        }
+
+        const currentCount = quotaSnap.exists()
+          ? Math.max(0, Number(quotaSnap.data()?.count ?? 0))
+          : baselineCount;
+
+        if (currentCount >= limit) {
+          return {
+            aborted: true as const,
+            code: 'DAILY_QUOTA_FULL' as const,
+            limit,
+            occupied: currentCount,
+            remaining: 0
+          };
+        }
+
+        tx.set(
+          quotaRef,
+          cleanFirestoreData({
+            dateKey,
+            count: currentCount + 1,
+            updatedAt: now
+          }),
+          { merge: true }
+        );
+      }
+
+      tx.set(aptRef, cleanFirestoreData(appointmentPayload), { merge: true });
+
+      if (materializedPet) {
+        const petRef = doc(db, 'businesses', businessId, 'pets', materializedPet.id);
+        tx.set(petRef, cleanFirestoreData(materializedPet), { merge: true });
+      }
+
+      if (bizSnap.exists() && bizData) {
+        const existingApts = (bizData.appointments as Appointment[]) || [];
         const updatedApts = mergeAppointments(existingApts, [appointmentPayload]);
 
         const patchPayload: Record<string, any> = {
@@ -1373,61 +1465,88 @@ export async function addAppointmentToFirestore(
         };
 
         if (materializedPet) {
-          const existingPets = (bizSnap.data()?.pets as Pet[]) || [];
-          const updatedPets = [
+          const existingPets = (bizData.pets as Pet[]) || [];
+          patchPayload.pets = [
             materializedPet,
-            ...existingPets.filter((p) => p.id !== materializedPet!.id)
+            ...existingPets.filter((p) => p.id !== materializedPet.id)
           ];
-          patchPayload.pets = updatedPets;
         }
 
-        await setDoc(bizRef, cleanFirestoreData(patchPayload), { merge: true });
+        tx.set(bizRef, cleanFirestoreData(patchPayload), { merge: true });
       }
-    } catch (parentErr) {
-      console.warn('[FIRESTORE PARENT BIZ UPDATE WARN]', parentErr);
+
+      return { aborted: false as const };
+    });
+
+    if (txOutcome.aborted) {
+      return {
+        success: false,
+        code: txOutcome.code,
+        limit: txOutcome.limit,
+        occupied: txOutcome.occupied,
+        remaining: txOutcome.remaining
+      };
     }
 
     console.log(`[FIRESTORE BOOKING SAVED] Appointment "${appointment.id}" (${appointment.status}) for "${appointment.petName}" stored.`);
-    return true;
+    return { success: true };
   } catch (err: any) {
     if (err?.code === 'resource-exhausted' || err?.message?.includes('resource-exhausted')) {
       markQuotaExhausted();
     } else {
       console.error('[FIRESTORE APPOINTMENT SAVE ERROR]', err);
     }
-    return false;
+    return { success: false, code: 'ERROR' };
   }
 }
 
+export async function addAppointmentToFirestore(
+  businessId: string,
+  appointment: Appointment,
+  petData?: Partial<Pet>
+): Promise<boolean> {
+  const res = await addAppointmentToFirestoreWithResult(businessId, appointment, petData);
+  return res.success;
+}
+
 /**
- * Executes addAppointmentToFirestore with a safety timeout to guarantee that
- * Firestore cloud synchronization never freezes or indefinitely blocks the user interface.
+ * Executes addAppointmentToFirestoreWithResult with a safety timeout.
  */
-export async function addAppointmentToFirestoreWithTimeout(
+export async function addAppointmentToFirestoreResultWithTimeout(
   businessId: string,
   appointment: Appointment,
   petData?: Partial<Pet>,
-  timeoutMs: number = 3500
-): Promise<boolean> {
+  timeoutMs: number = 4500
+): Promise<FirestoreAppointmentResult> {
   let timer: any;
-  const timeoutPromise = new Promise<boolean>((resolve) => {
+  const timeoutPromise = new Promise<FirestoreAppointmentResult>((resolve) => {
     timer = setTimeout(() => {
       console.warn(`[FIRESTORE TIMEOUT] addAppointmentToFirestore exceeded ${timeoutMs}ms, resolving safety fallback.`);
-      resolve(false);
+      resolve({ success: false, code: 'ERROR' });
     }, timeoutMs);
   });
 
   try {
     const res = await Promise.race([
-      addAppointmentToFirestore(businessId, appointment, petData),
+      addAppointmentToFirestoreWithResult(businessId, appointment, petData),
       timeoutPromise
     ]);
     clearTimeout(timer);
     return res;
   } catch {
     clearTimeout(timer);
-    return false;
+    return { success: false, code: 'ERROR' };
   }
+}
+
+export async function addAppointmentToFirestoreWithTimeout(
+  businessId: string,
+  appointment: Appointment,
+  petData?: Partial<Pet>,
+  timeoutMs: number = 3500
+): Promise<boolean> {
+  const res = await addAppointmentToFirestoreResultWithTimeout(businessId, appointment, petData, timeoutMs);
+  return res.success;
 }
 
 /**
@@ -1507,19 +1626,40 @@ export async function updateAppointmentInFirestore(
     const now = new Date().toISOString();
     const fullPatch = { ...patch, id: appointmentId, businessId, updatedAt: now };
     const aptRef = doc(db, 'businesses', businessId, 'appointments', appointmentId);
-    await setDoc(aptRef, cleanFirestoreData(fullPatch), { merge: true });
-
-    // Also update or upsert in parent business doc
     const bizRef = doc(db, 'businesses', businessId);
-    const bizSnap = await getDocFresh(bizRef);
-    if (bizSnap.exists()) {
-      const existingApts: Appointment[] = bizSnap.data()?.appointments || [];
-      const found = existingApts.some((a) => a.id === appointmentId);
-      const updatedApts = found
-        ? existingApts.map((a) => (a.id === appointmentId ? { ...a, ...fullPatch } : a))
-        : [{ ...fullPatch } as Appointment, ...existingApts];
-      await setDoc(bizRef, cleanFirestoreData({ appointments: updatedApts, updatedAt: now }), { merge: true });
-    }
+
+    await runTransaction(db, async (tx) => {
+      const aptSnap = await tx.get(aptRef);
+      const bizSnap = await tx.get(bizRef);
+      const prevApt = aptSnap.exists() ? (aptSnap.data() as Appointment) : null;
+      const mergedApt: Partial<Appointment> = { ...(prevApt || {}), ...fullPatch };
+      const dateKey = toCalendarDateKey(mergedApt.date);
+
+      if (dateKey && (patch.status !== undefined || patch.statusLabel !== undefined)) {
+        const wasConsuming = prevApt ? isAppointmentConsumingQuota(prevApt) : true;
+        const nowConsuming = isAppointmentConsumingQuota(mergedApt);
+        if (wasConsuming !== nowConsuming) {
+          const quotaRef = doc(db, 'businesses', businessId, 'dailyQuotas', dateKey);
+          const quotaSnap = await tx.get(quotaRef);
+          if (quotaSnap.exists()) {
+            const currentCount = Math.max(0, Number(quotaSnap.data()?.count ?? 0));
+            const nextCount = nowConsuming ? currentCount + 1 : Math.max(0, currentCount - 1);
+            tx.set(quotaRef, cleanFirestoreData({ dateKey, count: nextCount, updatedAt: now }), { merge: true });
+          }
+        }
+      }
+
+      tx.set(aptRef, cleanFirestoreData(fullPatch), { merge: true });
+
+      if (bizSnap.exists()) {
+        const existingApts: Appointment[] = bizSnap.data()?.appointments || [];
+        const found = existingApts.some((a) => a.id === appointmentId);
+        const updatedApts = found
+          ? existingApts.map((a) => (a.id === appointmentId ? { ...a, ...fullPatch } : a))
+          : [{ ...fullPatch } as Appointment, ...existingApts];
+        tx.set(bizRef, cleanFirestoreData({ appointments: updatedApts, updatedAt: now }), { merge: true });
+      }
+    });
     return true;
   } catch (err: any) {
     if (err?.code === 'resource-exhausted' || err?.message?.includes('resource-exhausted')) {

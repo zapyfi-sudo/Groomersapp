@@ -82,8 +82,8 @@ export function getAppointmentAttentionRecord(apt: Appointment): PetAttentionRec
   const month = dateObj.getMonth();
   const day = dateObj.getDate();
 
-  const timeParsed = parseTimeString(apt.time);
-  let hours = timeParsed ? timeParsed.hours : 12;
+  const timeParsed = (apt.time || '').trim() ? parseTimeString(apt.time) : null;
+  let hours = timeParsed ? timeParsed.hours : 0;
   let minutes = timeParsed ? timeParsed.minutes : 0;
   let seconds = 0;
 

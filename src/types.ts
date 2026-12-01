@@ -232,6 +232,21 @@ export interface SalonConfig {
   bookingSlug: string;
   reviewSlug?: string;
   activeDays: string[];
+  /**
+   * Modalidad de reserva:
+   * - true o undefined (por defecto para compatibilidad): Reservas con horario específico.
+   * - false: Reservas por cupos diarios (atención por orden de llegada sin hora asignada).
+   */
+  useSpecificTimeBooking?: boolean;
+  /** Cupos máximos generales por día laborable cuando useSpecificTimeBooking === false */
+  dailyMaxAppointments?: number;
+  /** Cupos personalizados opcionales por día de la semana ('L','M','X','J','V','S','D') */
+  dailyQuotaByDay?: Partial<Record<'L' | 'M' | 'X' | 'J' | 'V' | 'S' | 'D', number>>;
+  /** Si el negocio decide mostrar un horario general meramente informativo en modalidad por cupos */
+  showGeneralHoursInDailyMode?: boolean;
+  /** Horario general informativo opcional para modalidad por cupos diarios (no afecta turnos específicos) */
+  generalOpenTime?: string;
+  generalCloseTime?: string;
   hasMedicationProductsEnabled?: boolean;
   medicationProducts?: MedicationProduct[];
   medicationFee: number;
@@ -279,6 +294,10 @@ export interface Appointment {
   saleRecordId?: string; // ID of the associated sale record
   petSnapshot?: Partial<Pet>; // Preserves full pet details from public/agenda booking until ficha creation
   createdFromPublic?: boolean;
+  /** Modalidad con la que se registró la cita ('specific_time' | 'daily_quota') */
+  bookingMode?: 'specific_time' | 'daily_quota';
+  /** Indica cita sin horario asignado que se atiende por orden de llegada */
+  isArrivalOrder?: boolean;
   updatedAt?: string;
 }
 

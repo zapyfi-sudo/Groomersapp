@@ -101,11 +101,13 @@ export interface TemplateVariablesSource {
 export function renderWhatsAppTemplate(
   templateContent: string,
   appointment: TemplateVariablesSource,
-  salonName: string = ''
+  salonName: string = '',
+  arrivalOrderFallback: string = 'Por orden de llegada (sin horario asignado)'
 ): string {
   if (!templateContent) return '';
 
   const cleanTime = (appointment.time || '').trim();
+  const displayTime = cleanTime || arrivalOrderFallback;
   const cleanDate = (appointment.date || '').trim();
   const cleanTutor = (appointment.tutorName || '').trim();
   const cleanPet = (appointment.petName || '').trim();
@@ -126,8 +128,14 @@ export function renderWhatsAppTemplate(
   // Replacements for Fecha
   rendered = rendered.replace(/(\{\{fecha\}\}|\[Fecha\]|\[fecha\])/gi, cleanDate);
 
-  // Replacements for Hora
-  rendered = rendered.replace(/(\{\{hora\}\}|\[Hora\]|\[hora\])/gi, cleanTime);
+  // When no specific time is assigned, normalize connector phrases like "a las {{hora}}", "at {{hora}}", "às {{hora}}"
+  if (!cleanTime) {
+    rendered = rendered
+      .replace(/\s+(?:a las|at|às)\s+(\{\{hora\}\}|\[Hora\]|\[hora\])/gi, ` — ${arrivalOrderFallback}`)
+      .replace(/(\{\{hora\}\}|\[Hora\]|\[hora\])/gi, displayTime);
+  } else {
+    rendered = rendered.replace(/(\{\{hora\}\}|\[Hora\]|\[hora\])/gi, displayTime);
+  }
 
   // Replacements for Salon / Negocio
   rendered = rendered.replace(/(\{\{salon\}\}|\[Salon\]|\[Nombre del salón\]|\[negocio\])/gi, cleanSalon);
@@ -310,15 +318,23 @@ export function buildWhatsAppConfirmationUrl(
   const petName = appointment.petName || (effectiveLang === 'en' ? 'your pet' : effectiveLang === 'pt' ? 'seu pet' : 'tu mascota');
   const serviceName = appointment.serviceName || '';
   const dateStr = appointment.date || '';
-  const timeStr = appointment.time || '';
+  const timeStr = (appointment.time || '').trim();
 
-  let message = `¡Hola ${appointment.tutorName}! Te confirmamos la cita de ${petName} para ${serviceName} el día ${dateStr} a las ${timeStr} en ${salonName}. ¡Muchas gracias por agendar con nosotros!`;
+  let message = timeStr
+    ? `¡Hola ${appointment.tutorName}! Te confirmamos la cita de ${petName} para ${serviceName} el día ${dateStr} a las ${timeStr} en ${salonName}. ¡Muchas gracias por agendar con nosotros!`
+    : `¡Hola ${appointment.tutorName}! Te confirmamos la cita de ${petName} para ${serviceName} el día ${dateStr} (atención por orden de llegada, sin horario asignado) en ${salonName}. ¡Muchas gracias por agendar con nosotros!`;
   if (effectiveLang === 'es-ES') {
-    message = `¡Hola ${appointment.tutorName}! Te confirmamos la cita de ${petName} para ${serviceName} el día ${dateStr} a las ${timeStr} en ${salonName}. ¡Muchas gracias por reservar con nosotros!`;
+    message = timeStr
+      ? `¡Hola ${appointment.tutorName}! Te confirmamos la cita de ${petName} para ${serviceName} el día ${dateStr} a las ${timeStr} en ${salonName}. ¡Muchas gracias por reservar con nosotros!`
+      : `¡Hola ${appointment.tutorName}! Te confirmamos la cita de ${petName} para ${serviceName} el día ${dateStr} (atención por orden de llegada, sin hora asignada) en ${salonName}. ¡Muchas gracias por reservar con nosotros!`;
   } else if (effectiveLang === 'en') {
-    message = `Hi ${appointment.tutorName}! Your appointment for ${petName} (${serviceName}) is confirmed for ${dateStr} at ${timeStr} at ${salonName}. Thank you for booking with us!`;
+    message = timeStr
+      ? `Hi ${appointment.tutorName}! Your appointment for ${petName} (${serviceName}) is confirmed for ${dateStr} at ${timeStr} at ${salonName}. Thank you for booking with us!`
+      : `Hi ${appointment.tutorName}! Your appointment for ${petName} (${serviceName}) is confirmed for ${dateStr} (served by arrival order, no fixed time) at ${salonName}. Thank you for booking with us!`;
   } else if (effectiveLang === 'pt') {
-    message = `Olá ${appointment.tutorName}! Confirmamos o agendamento de ${petName} para ${serviceName} no dia ${dateStr} às ${timeStr} na ${salonName}. Muito obrigado por agendar conosco!`;
+    message = timeStr
+      ? `Olá ${appointment.tutorName}! Confirmamos o agendamento de ${petName} para ${serviceName} no dia ${dateStr} às ${timeStr} na ${salonName}. Muito obrigado por agendar conosco!`
+      : `Olá ${appointment.tutorName}! Confirmamos o agendamento de ${petName} para ${serviceName} no dia ${dateStr} (atendimento por ordem de chegada, sem horário fixo) na ${salonName}. Muito obrigado por agendar conosco!`;
   }
 
   if (!normalizedPhone) {

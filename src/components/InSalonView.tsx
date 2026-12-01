@@ -3,6 +3,7 @@ import { Appointment, Pet, SalonConfig } from '../types';
 import { useTranslation } from '../utils/i18n/I18nContext';
 import { AppLanguage, formatTemplate, translateSizeLabel } from '../utils/i18n/helpers';
 import { formatPrice } from '../utils/priceUtils';
+import { isArrivalOrderAppointment } from '../utils/scheduleUtils';
 import {
   normalizeAppointmentStatus,
   doesAppointmentMatchPet,
@@ -307,7 +308,7 @@ export const InSalonView: React.FC<InSalonViewProps> = ({
                         <div className="flex items-center gap-2 mt-1 text-xs">
                           <span className="inline-flex items-center gap-1 font-bold text-[#2e004e]">
                             <span className="material-symbols-outlined text-sm">schedule</span>
-                            <span>{apt.time}</span>
+                            <span>{isArrivalOrderAppointment(apt) ? ist.arrivalOrderValue : apt.time}</span>
                           </span>
                           {apt.groomer && (
                             <span className="text-[#7e7482]">

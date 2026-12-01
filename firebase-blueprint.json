@@ -114,6 +114,17 @@
         "status": { "type": "string" }
       },
       "required": ["id", "appointmentId", "amount"]
+    },
+    "DailyQuota": {
+      "title": "DailyQuota",
+      "description": "Atomic daily appointment counter for daily-quota booking mode",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "count": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["dateKey", "count"]
     }
   },
   "firestore": {
@@ -148,6 +159,10 @@
     "/businesses/{businessId}/sales/{saleId}": {
       "schema": "Sale",
       "description": "Financial sale records for a specific business"
+    },
+    "/businesses/{businessId}/dailyQuotas/{quotaId}": {
+      "schema": "DailyQuota",
+      "description": "Atomic daily booking occupancy counters per calendar date"
     }
   }
 }

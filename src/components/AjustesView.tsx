@@ -26,7 +26,7 @@ import { normalizePhoneForWhatsApp, openWhatsAppUrl } from '../utils/phoneUtils'
 import { formatPrice } from '../utils/priceUtils';
 import { getAppointmentTimestamp } from '../utils/petSorting';
 import { TimeSelectPicker } from './TimeSelectPicker';
-import { timeTo12H, timeTo24H } from '../utils/scheduleUtils';
+import { timeTo12H, timeTo24H, WeekdayLetter } from '../utils/scheduleUtils';
 import { normalizeAndMergeReviews, calculateReviewStats } from '../utils/syncHelpers';
 import { useTranslation } from '../utils/i18n/I18nContext';
 import { getDayLetters, formatTemplate } from '../utils/i18n/helpers';
@@ -169,6 +169,13 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
           extractSlugOnly(config.bookingSlug) ||
           slugify(config.name || 'calificar', 'calificar')
       );
+      setUseSpecificTimeBooking(config.useSpecificTimeBooking !== false);
+      setDailyMaxAppointments(Math.max(1, Number(config.dailyMaxAppointments) || 10));
+      setDailyQuotaByDay(config.dailyQuotaByDay || {});
+      setShowCustomDailyByDay(Boolean(config.dailyQuotaByDay && Object.keys(config.dailyQuotaByDay).length > 0));
+      setShowGeneralHoursInDailyMode(Boolean(config.showGeneralHoursInDailyMode));
+      setGeneralOpenTime(config.generalOpenTime || '');
+      setGeneralCloseTime(config.generalCloseTime || '');
     } else if (isTimestampOrLocationUpdate) {
       if (config.name !== undefined && config.name !== prevSnap?.name) setBusinessName(config.name);
       if (config.logoUrl !== undefined) setLogoUrl(config.logoUrl);
@@ -196,6 +203,19 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       if (config.appointmentIntervalMinutes !== undefined) setAppointmentIntervalMinutes(config.appointmentIntervalMinutes);
       if (config.bookingSlug) setCustomSlug(extractSlugOnly(config.bookingSlug));
       if (config.reviewSlug !== undefined) setReviewSlug(extractSlugOnly(config.reviewSlug));
+      if (config.useSpecificTimeBooking !== undefined) setUseSpecificTimeBooking(config.useSpecificTimeBooking);
+      if (config.dailyMaxAppointments !== undefined) {
+        setDailyMaxAppointments(Math.max(1, Number(config.dailyMaxAppointments) || 10));
+      }
+      if (config.dailyQuotaByDay !== undefined) {
+        setDailyQuotaByDay(config.dailyQuotaByDay || {});
+        setShowCustomDailyByDay(Object.keys(config.dailyQuotaByDay || {}).length > 0);
+      }
+      if (config.showGeneralHoursInDailyMode !== undefined) {
+        setShowGeneralHoursInDailyMode(Boolean(config.showGeneralHoursInDailyMode));
+      }
+      if (config.generalOpenTime !== undefined) setGeneralOpenTime(config.generalOpenTime || '');
+      if (config.generalCloseTime !== undefined) setGeneralCloseTime(config.generalCloseTime || '');
     }
 
     syncedSnapshotRef.current = {
@@ -207,6 +227,25 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       name: config.name
     };
   }, [config]);
+
+  // Booking mode (Specific Time vs Daily Quota) & Daily Quota settings
+  const [useSpecificTimeBooking, setUseSpecificTimeBooking] = useState<boolean>(
+    config.useSpecificTimeBooking !== false
+  );
+  const [dailyMaxAppointments, setDailyMaxAppointments] = useState<number>(
+    Math.max(1, Number(config.dailyMaxAppointments) || 10)
+  );
+  const [dailyQuotaByDay, setDailyQuotaByDay] = useState<Partial<Record<WeekdayLetter, number>>>(
+    config.dailyQuotaByDay || {}
+  );
+  const [showCustomDailyByDay, setShowCustomDailyByDay] = useState<boolean>(
+    Boolean(config.dailyQuotaByDay && Object.keys(config.dailyQuotaByDay).length > 0)
+  );
+  const [showGeneralHoursInDailyMode, setShowGeneralHoursInDailyMode] = useState<boolean>(
+    Boolean(config.showGeneralHoursInDailyMode)
+  );
+  const [generalOpenTime, setGeneralOpenTime] = useState<string>(config.generalOpenTime || '');
+  const [generalCloseTime, setGeneralCloseTime] = useState<string>(config.generalCloseTime || '');
 
   // Schedule & Double Shift & Interval
   const [activeDays, setActiveDays] = useState<string[]>(config.activeDays || ['L', 'M', 'X', 'J', 'V', 'S']);
@@ -1005,6 +1044,12 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       afternoonClose: timeTo24H(afternoonClose),
       appointmentIntervalMinutes,
       activeDays,
+      useSpecificTimeBooking,
+      dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
+      dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
+      showGeneralHoursInDailyMode,
+      generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
+      generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
       reviews: normalizeAndMergeReviews(persistentBizId, config.reviews),
       updatedAt: nowIso
     };
@@ -1683,10 +1728,31 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                       </div>
                     </div>
 
+                    {/* Toggle: Reservas con horario específico (ON) vs. Reservas por cupos diarios (OFF) */}
+                    <div className="p-4 rounded-2xl bg-gradient-to-br from-[#f5f2ff] to-[#fcf8ff] border border-[#2e004e]/15 flex items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <span className="text-sm font-black text-[#1a1a26] block">
+                          {st.specificTimeBookingLabel}
+                        </span>
+                        <p className="text-xs text-[#7e7482] leading-relaxed">
+                          {st.specificTimeBookingDesc}
+                        </p>
+                      </div>
+                      <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
+                        <input
+                          type="checkbox"
+                          checked={useSpecificTimeBooking}
+                          onChange={(e) => setUseSpecificTimeBooking(e.target.checked)}
+                          className="sr-only peer"
+                        />
+                        <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
+                      </label>
+                    </div>
+
                     {/* Days row */}
                     <div>
                       <div className="flex items-center justify-between text-xs text-[#7e7482] mb-1.5">
-                        <span>{st.activeDaysLabel}:</span>
+                        <span>{useSpecificTimeBooking ? st.activeDaysLabel : st.workingDaysSummaryLabel}:</span>
                         <button
                           type="button"
                           onClick={handleSelectWeekdays}
@@ -1717,138 +1783,318 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Shifts pickers */}
-                    <div className="space-y-4 pt-1">
-                      {/* Morning shift */}
-                      <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/30">
-                        <div className="flex items-center justify-between text-xs font-bold">
-                          <span className="flex items-center gap-1.5 text-[#7a5900]">
-                            <span>☀️</span> {st.morningShift}
-                          </span>
-                          <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2.5 py-0.5 rounded-lg border border-[#cfc2d2]/40">
-                            {timeTo12H(morningOpen)} - {timeTo12H(morningClose)}
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                            <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
-                            <TimeSelectPicker
-                              value={morningOpen}
-                              onChange={(_, v24) => setMorningOpen(v24)}
-                            />
-                          </div>
-                          <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                            <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
-                            <TimeSelectPicker
-                              value={morningClose}
-                              onChange={(_, v24) => setMorningClose(v24)}
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Lunch break switch */}
-                      <div className="flex items-center justify-between py-1 px-1">
-                        <div>
-                          <span className="text-xs font-bold text-[#1a1a26] flex items-center gap-1.5">
-                            <span>🍔</span> {st.doubleShiftLabel}
-                          </span>
-                        </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={hasDoubleShift}
-                            onChange={(e) => setHasDoubleShift(e.target.checked)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
-                        </label>
-                      </div>
-
-                      {/* Lunch pause */}
-                      {hasDoubleShift && (
-                        <div className="bg-[#fff9ed] rounded-2xl p-4 space-y-3 border border-[#f9b900]/30 animate-in fade-in duration-200">
+                    {useSpecificTimeBooking ? (
+                      /* Specific Time-Slot Shifts Pickers */
+                      <div className="space-y-4 pt-1">
+                        {/* Morning shift */}
+                        <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/30">
                           <div className="flex items-center justify-between text-xs font-bold">
-                            <span className="flex items-center gap-1.5 text-[#b27b00]">
-                              <span>🍔</span> {st.lunchBreak}
-                            </span>
-                            <span className="text-[11px] font-extrabold text-[#7a5900] bg-white px-2.5 py-0.5 rounded-lg border border-[#f9b900]/40">
-                              {timeTo12H(lunchStart)} - {timeTo12H(lunchEnd)}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                              <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
-                              <TimeSelectPicker
-                                value={lunchStart}
-                                onChange={(_, v24) => setLunchStart(v24)}
-                              />
-                            </div>
-                            <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                              <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
-                              <TimeSelectPicker
-                                value={lunchEnd}
-                                onChange={(_, v24) => setLunchEnd(v24)}
-                              />
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Afternoon shift */}
-                      {hasDoubleShift && (
-                        <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/30 animate-in fade-in duration-200">
-                          <div className="flex items-center justify-between text-xs font-bold">
-                            <span className="flex items-center gap-1.5 text-[#4b0878]">
-                              <span>🌙</span> {st.afternoonShift}
+                            <span className="flex items-center gap-1.5 text-[#7a5900]">
+                              <span>☀️</span> {st.morningShift}
                             </span>
                             <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2.5 py-0.5 rounded-lg border border-[#cfc2d2]/40">
-                              {timeTo12H(afternoonOpen)} - {timeTo12H(afternoonClose)}
+                              {timeTo12H(morningOpen)} - {timeTo12H(morningClose)}
                             </span>
                           </div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
                               <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
                               <TimeSelectPicker
-                                value={afternoonOpen}
-                                onChange={(_, v24) => setAfternoonOpen(v24)}
+                                value={morningOpen}
+                                onChange={(_, v24) => setMorningOpen(v24)}
                               />
                             </div>
                             <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
                               <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
                               <TimeSelectPicker
-                                value={afternoonClose}
-                                onChange={(_, v24) => setAfternoonClose(v24)}
+                                value={morningClose}
+                                onChange={(_, v24) => setMorningClose(v24)}
                               />
                             </div>
                           </div>
                         </div>
-                      )}
 
-                      {/* Appointment interval */}
-                      <div className="pt-3 border-t border-[#efecfd] space-y-2">
-                        <div className="flex items-center justify-between">
-                          <label className="text-xs font-black text-[#1a1a26] flex items-center gap-1.5">
-                            <span className="material-symbols-outlined text-base text-[#4b0878]">schedule</span>
-                            <span>{st.slotIntervalLabel}</span>
+                        {/* Lunch break switch */}
+                        <div className="flex items-center justify-between py-1 px-1">
+                          <div>
+                            <span className="text-xs font-bold text-[#1a1a26] flex items-center gap-1.5">
+                              <span>🍔</span> {st.doubleShiftLabel}
+                            </span>
+                          </div>
+                          <label className="relative inline-flex items-center cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={hasDoubleShift}
+                              onChange={(e) => setHasDoubleShift(e.target.checked)}
+                              className="sr-only peer"
+                            />
+                            <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
                           </label>
-                          <span className="text-[11px] font-black text-[#2e004e] bg-[#f5f2ff] px-2 py-0.5 rounded-lg border border-[#cfc2d2]/40">
-                            {appointmentIntervalMinutes === -1
-                              ? st.intervalByService
-                              : `${appointmentIntervalMinutes} min`}
-                          </span>
                         </div>
-                        <select
-                          value={appointmentIntervalMinutes}
-                          onChange={(e) => setAppointmentIntervalMinutes(Number(e.target.value))}
-                          className="w-full bg-[#f5f2ff] hover:bg-[#efeafd] border border-[#cfc2d2]/40 rounded-xl px-3 py-2 text-xs font-extrabold text-[#1a1a26] outline-none cursor-pointer transition-colors"
-                        >
-                          <option value={15}>15 min</option>
-                          <option value={30}>30 min</option>
-                          <option value={60}>60 min</option>
-                        </select>
+
+                        {/* Lunch pause */}
+                        {hasDoubleShift && (
+                          <div className="bg-[#fff9ed] rounded-2xl p-4 space-y-3 border border-[#f9b900]/30 animate-in fade-in duration-200">
+                            <div className="flex items-center justify-between text-xs font-bold">
+                              <span className="flex items-center gap-1.5 text-[#b27b00]">
+                                <span>🍔</span> {st.lunchBreak}
+                              </span>
+                              <span className="text-[11px] font-extrabold text-[#7a5900] bg-white px-2.5 py-0.5 rounded-lg border border-[#f9b900]/40">
+                                {timeTo12H(lunchStart)} - {timeTo12H(lunchEnd)}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
+                                <TimeSelectPicker
+                                  value={lunchStart}
+                                  onChange={(_, v24) => setLunchStart(v24)}
+                                />
+                              </div>
+                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
+                                <TimeSelectPicker
+                                  value={lunchEnd}
+                                  onChange={(_, v24) => setLunchEnd(v24)}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Afternoon shift */}
+                        {hasDoubleShift && (
+                          <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/30 animate-in fade-in duration-200">
+                            <div className="flex items-center justify-between text-xs font-bold">
+                              <span className="flex items-center gap-1.5 text-[#4b0878]">
+                                <span>🌙</span> {st.afternoonShift}
+                              </span>
+                              <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2.5 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                                {timeTo12H(afternoonOpen)} - {timeTo12H(afternoonClose)}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
+                                <TimeSelectPicker
+                                  value={afternoonOpen}
+                                  onChange={(_, v24) => setAfternoonOpen(v24)}
+                                />
+                              </div>
+                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
+                                <TimeSelectPicker
+                                  value={afternoonClose}
+                                  onChange={(_, v24) => setAfternoonClose(v24)}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Appointment interval */}
+                        <div className="pt-3 border-t border-[#efecfd] space-y-2">
+                          <div className="flex items-center justify-between">
+                            <label className="text-xs font-black text-[#1a1a26] flex items-center gap-1.5">
+                              <span className="material-symbols-outlined text-base text-[#4b0878]">schedule</span>
+                              <span>{st.slotIntervalLabel}</span>
+                            </label>
+                            <span className="text-[11px] font-black text-[#2e004e] bg-[#f5f2ff] px-2 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                              {appointmentIntervalMinutes === -1
+                                ? st.intervalByService
+                                : `${appointmentIntervalMinutes} min`}
+                            </span>
+                          </div>
+                          <select
+                            value={appointmentIntervalMinutes}
+                            onChange={(e) => setAppointmentIntervalMinutes(Number(e.target.value))}
+                            className="w-full bg-[#f5f2ff] hover:bg-[#efeafd] border border-[#cfc2d2]/40 rounded-xl px-3 py-2 text-xs font-extrabold text-[#1a1a26] outline-none cursor-pointer transition-colors"
+                          >
+                            <option value={15}>15 min</option>
+                            <option value={30}>30 min</option>
+                            <option value={60}>60 min</option>
+                          </select>
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      /* Daily Quota Booking Mode Configuration */
+                      <div className="space-y-4 pt-1 animate-in fade-in duration-200">
+                        <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/40">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <h3 className="text-sm font-black text-[#2e004e] flex items-center gap-1.5">
+                                <span className="material-symbols-outlined text-base">confirmation_number</span>
+                                <span>{st.dailyQuotaModeTitle}</span>
+                              </h3>
+                              <p className="text-xs text-[#7e7482] mt-1 leading-relaxed">
+                                {st.dailyQuotaModeDesc}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Base daily max appointments */}
+                          <div className="bg-white rounded-xl p-3.5 border border-[#cfc2d2]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                              <label className="text-xs font-extrabold text-[#1a1a26] block">
+                                {st.dailyMaxAppointmentsLabel}
+                              </label>
+                              <span className="text-[11px] text-[#7e7482] block mt-0.5">
+                                {st.dailyMaxAppointmentsHint}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setDailyMaxAppointments((prev) => Math.max(1, prev - 1))}
+                                className="w-8 h-8 rounded-xl bg-[#f5f2ff] text-[#2e004e] font-black flex items-center justify-center border border-[#cfc2d2]/40 hover:bg-[#efecfd] active:scale-95 cursor-pointer"
+                              >
+                                -
+                              </button>
+                              <input
+                                type="number"
+                                min={1}
+                                max={500}
+                                value={dailyMaxAppointments}
+                                onChange={(e) => {
+                                  const v = parseInt(e.target.value, 10);
+                                  setDailyMaxAppointments(Number.isFinite(v) && v >= 1 ? Math.min(500, v) : 1);
+                                }}
+                                className="w-16 text-center font-black text-sm text-[#1a1a26] bg-[#fcf8ff] border border-[#cfc2d2]/40 rounded-xl py-1.5 outline-none focus:border-[#2e004e]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setDailyMaxAppointments((prev) => Math.min(500, prev + 1))}
+                                className="w-8 h-8 rounded-xl bg-[#f5f2ff] text-[#2e004e] font-black flex items-center justify-center border border-[#cfc2d2]/40 hover:bg-[#efecfd] active:scale-95 cursor-pointer"
+                              >
+                                +
+                              </button>
+                              <span className="text-[11px] font-bold text-[#7e7482] ml-1">
+                                {st.dailyQuotaUnit}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Optional per-day quota overrides */}
+                          <div className="bg-white rounded-xl p-3.5 border border-[#cfc2d2]/40 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <span className="text-xs font-extrabold text-[#1a1a26] block">
+                                  {st.perDayQuotaOptionalLabel}
+                                </span>
+                                <span className="text-[11px] text-[#7e7482] block">
+                                  {st.perDayQuotaHint}
+                                </span>
+                              </div>
+                              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                                <input
+                                  type="checkbox"
+                                  checked={showCustomDailyByDay}
+                                  onChange={(e) => setShowCustomDailyByDay(e.target.checked)}
+                                  className="sr-only peer"
+                                />
+                                <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
+                              </label>
+                            </div>
+
+                            {showCustomDailyByDay && (
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                                {daysList
+                                  .filter((d) => activeDays.includes(d.key))
+                                  .map((d) => {
+                                    const dayKey = d.key as WeekdayLetter;
+                                    const currentVal = dailyQuotaByDay[dayKey];
+                                    return (
+                                      <div
+                                        key={d.key}
+                                        className="bg-[#fcf8ff] rounded-xl p-2 border border-[#cfc2d2]/30 flex items-center justify-between gap-2"
+                                      >
+                                        <span className="text-xs font-black text-[#2e004e]">{d.label}</span>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={500}
+                                          placeholder={String(dailyMaxAppointments)}
+                                          value={currentVal ?? ''}
+                                          onChange={(e) => {
+                                            const raw = e.target.value;
+                                            setDailyQuotaByDay((prev) => {
+                                              const next = { ...prev };
+                                              if (raw === '') {
+                                                delete next[dayKey];
+                                              } else {
+                                                const n = parseInt(raw, 10);
+                                                if (Number.isFinite(n) && n >= 1) {
+                                                  next[dayKey] = Math.min(500, n);
+                                                }
+                                              }
+                                              return next;
+                                            });
+                                          }}
+                                          className="w-14 text-center text-xs font-bold bg-white border border-[#cfc2d2]/40 rounded-lg py-1 outline-none focus:border-[#2e004e]"
+                                        />
+                                      </div>
+                                    );
+                                  })}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Optional general hours display in daily quota mode */}
+                          <div className="bg-white rounded-xl p-3.5 border border-[#cfc2d2]/40 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <span className="text-xs font-extrabold text-[#1a1a26] block">
+                                  {st.generalHoursToggleLabel}
+                                </span>
+                                <span className="text-[11px] text-[#7e7482] block">
+                                  {st.generalHoursToggleHint}
+                                </span>
+                              </div>
+                              <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                                <input
+                                  type="checkbox"
+                                  checked={showGeneralHoursInDailyMode}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setShowGeneralHoursInDailyMode(checked);
+                                    if (checked) {
+                                      if (!generalOpenTime) setGeneralOpenTime('09:00');
+                                      if (!generalCloseTime) setGeneralCloseTime('18:00');
+                                    }
+                                  }}
+                                  className="sr-only peer"
+                                />
+                                <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
+                              </label>
+                            </div>
+
+                            {showGeneralHoursInDailyMode && (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                                <div className="bg-[#fcf8ff] rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                  <span className="text-[11px] font-bold text-[#7e7482] block">
+                                    {st.generalOpenTimeLabel}:
+                                  </span>
+                                  <TimeSelectPicker
+                                    value={generalOpenTime || '09:00'}
+                                    onChange={(_, v24) => setGeneralOpenTime(v24)}
+                                  />
+                                </div>
+                                <div className="bg-[#fcf8ff] rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                  <span className="text-[11px] font-bold text-[#7e7482] block">
+                                    {st.generalCloseTimeLabel}:
+                                  </span>
+                                  <TimeSelectPicker
+                                    value={generalCloseTime || '18:00'}
+                                    onChange={(_, v24) => setGeneralCloseTime(v24)}
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 

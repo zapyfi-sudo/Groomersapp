@@ -60,6 +60,17 @@ service cloud.firestore {
              (!('verified' in data) || data.verified is bool);
     }
 
+    function isValidDailyQuota(data) {
+      return data.keys().hasAll(['dateKey', 'count']) &&
+             data.keys().hasOnly(['dateKey', 'count', 'updatedAt']) &&
+             data.dateKey is string &&
+             data.dateKey.size() == 10 &&
+             data.count is number &&
+             data.count >= 0 &&
+             data.count <= 5000 &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
     match /businesses/{businessId} {
       allow read: if true;
       allow create, update: if isValidId(businessId) && isValidBusiness(request.resource.data);
@@ -103,6 +114,14 @@ service cloud.firestore {
       match /sales/{saleId} {
         allow read: if true;
         allow create, update, delete: if isValidId(businessId) && isValidId(saleId);
+      }
+
+      match /dailyQuotas/{quotaId} {
+        allow read: if isValidId(businessId) && isValidId(quotaId);
+        allow create, update: if isValidId(businessId) &&
+                                 isValidId(quotaId) &&
+                                 isValidDailyQuota(request.resource.data);
+        allow delete: if false;
       }
     }
 

@@ -1,14 +1,27 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { SalonConfig, SalonService, Appointment, Pet, BehaviorMood } from '../types';
-import { fetchBusinessProfileWithStatus, createPublicAppointment, subscribeToBusinessReviews } from '../utils/api';
+import {
+  fetchBusinessProfileWithStatus,
+  createPublicAppointmentWithResult,
+  subscribeToBusinessReviews,
+  subscribeToBusinessAppointments
+} from '../utils/api';
 import { formatDateSpanish, compressImage } from '../utils/storage';
 import { normalizePhoneForWhatsApp } from '../utils/phoneUtils';
 import { getSyncActiveData } from '../utils/saasDb';
 import { HOTLINK_IMAGES } from '../mockData';
 import { formatPrice } from '../utils/priceUtils';
-import { parseTimeToMinutes, isDateMatching } from '../utils/scheduleUtils';
+import {
+  parseTimeToMinutes,
+  isDateMatching,
+  isSpecificTimeBookingEnabled,
+  getConfiguredGeneralHours,
+  getDailyQuotaAvailability,
+  isAppointmentConsumingQuota,
+  isArrivalOrderAppointment
+} from '../utils/scheduleUtils';
 import { extractSlugOnly } from '../utils/slugUtils';
-import { normalizeAndMergeReviews, calculateReviewStats, parseTimestampMs } from '../utils/syncHelpers';
+import { normalizeAndMergeReviews, calculateReviewStats, parseTimestampMs, mergeAppointments } from '../utils/syncHelpers';
 import { useTranslation } from '../utils/i18n/I18nContext';
 import {
   resolveAppLanguage,
@@ -273,6 +286,24 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
                   ? (prevData.config.address !== undefined ? prevData.config.address : result.config.address)
                   : (result.config.address !== undefined ? result.config.address : prevData.config.address),
                 phone: result.config.phone || prevData.config.phone,
+                useSpecificTimeBooking: localStrictlyNewer
+                  ? (prevData.config.useSpecificTimeBooking !== undefined ? prevData.config.useSpecificTimeBooking : result.config.useSpecificTimeBooking)
+                  : (result.config.useSpecificTimeBooking !== undefined ? result.config.useSpecificTimeBooking : prevData.config.useSpecificTimeBooking),
+                dailyMaxAppointments: localStrictlyNewer
+                  ? (prevData.config.dailyMaxAppointments ?? result.config.dailyMaxAppointments)
+                  : (result.config.dailyMaxAppointments ?? prevData.config.dailyMaxAppointments),
+                dailyQuotaByDay: localStrictlyNewer
+                  ? (prevData.config.dailyQuotaByDay ?? result.config.dailyQuotaByDay)
+                  : (result.config.dailyQuotaByDay ?? prevData.config.dailyQuotaByDay),
+                showGeneralHoursInDailyMode: localStrictlyNewer
+                  ? (prevData.config.showGeneralHoursInDailyMode ?? result.config.showGeneralHoursInDailyMode)
+                  : (result.config.showGeneralHoursInDailyMode ?? prevData.config.showGeneralHoursInDailyMode),
+                generalOpenTime: localStrictlyNewer
+                  ? (prevData.config.generalOpenTime ?? result.config.generalOpenTime)
+                  : (result.config.generalOpenTime ?? prevData.config.generalOpenTime),
+                generalCloseTime: localStrictlyNewer
+                  ? (prevData.config.generalCloseTime ?? result.config.generalCloseTime)
+                  : (result.config.generalCloseTime ?? prevData.config.generalCloseTime),
                 services: mergedServices,
                 reviews: mergedReviews,
                 updatedAt: localStrictlyNewer
@@ -373,11 +404,11 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     };
   }, [businessIdOrSlug, isPreviewMode]);
 
-  // Real-time synchronization of reviews from Cloud Firestore (merge with existing reviews instead of overwriting)
+  // Real-time synchronization of reviews & appointments from Cloud Firestore
   useEffect(() => {
     if (!businessData?.businessId) return;
     const targetBizId = businessData.businessId;
-    const unsub = subscribeToBusinessReviews(targetBizId, (incomingReviews) => {
+    const unsubReviews = subscribeToBusinessReviews(targetBizId, (incomingReviews) => {
       if (!incomingReviews) return;
       setBusinessData((prev) => {
         if (!prev || !prev.config || prev.businessId !== targetBizId) return prev;
@@ -395,7 +426,22 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
         };
       });
     });
-    return () => unsub();
+
+    const unsubAppointments = subscribeToBusinessAppointments(targetBizId, (incomingApts) => {
+      if (!incomingApts) return;
+      setBusinessData((prev) => {
+        if (!prev || prev.businessId !== targetBizId) return prev;
+        return {
+          ...prev,
+          appointments: mergeAppointments(prev.appointments || [], incomingApts)
+        };
+      });
+    });
+
+    return () => {
+      unsubReviews();
+      unsubAppointments();
+    };
   }, [businessData?.businessId]);
 
   const config = businessData?.config;
@@ -404,6 +450,8 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
   const ct = getTranslations(pageLang).common;
   const mt = getTranslations(pageLang).managers;
   const mdt = getTranslations(pageLang).modals;
+  const isSpecificTimeMode = isSpecificTimeBookingEnabled(config);
+  const configuredGeneralHours = getConfiguredGeneralHours(config);
 
   // Real reviews and reputation metrics (deduplicated, isolated by businessId, exact arithmetic mean)
   const reviewStats = useMemo(() => {
@@ -509,6 +557,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
       const letter = dayIndexToLetter[d.getDay()];
       const isWorkingDay = activeDayLetters.includes(letter);
       const formatted = formatDateSpanish(d);
+      const quota = getDailyQuotaAvailability(config, businessData?.appointments, formatted);
 
       dates.push({
         dateObj: d,
@@ -516,25 +565,33 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
         dayName: d.toLocaleDateString(locale, { weekday: 'short' }),
         dayNum: d.getDate(),
         monthName: d.toLocaleDateString(locale, { month: 'short' }),
-        isWorkingDay
+        isWorkingDay,
+        quota
       });
     }
     return dates;
-  }, [today, activeDayLetters, pageLang]);
+  }, [today, activeDayLetters, pageLang, config, businessData?.appointments]);
 
   // Set default date when dates are available
   useEffect(() => {
     if (!selectedDate && availableDates.length > 0) {
-      const firstValid = availableDates.find((d) => d.isWorkingDay);
+      const firstValid = !isSpecificTimeMode
+        ? availableDates.find((d) => d.isWorkingDay && !d.quota.isFull) || availableDates.find((d) => d.isWorkingDay)
+        : availableDates.find((d) => d.isWorkingDay);
       if (firstValid) {
         setSelectedDate(firstValid.formatted);
       }
     }
-  }, [availableDates, selectedDate]);
+  }, [availableDates, selectedDate, isSpecificTimeMode]);
+
+  const selectedDateQuota = useMemo(() => {
+    if (!selectedDate || !config) return null;
+    return getDailyQuotaAvailability(config, businessData?.appointments, selectedDate);
+  }, [selectedDate, config, businessData?.appointments]);
 
   // Time slots generation based on salon appointmentIntervalMinutes and lunch break
   const availableTimeSlots = useMemo(() => {
-    if (!selectedDate || !config) return [];
+    if (!isSpecificTimeMode || !selectedDate || !config) return [];
 
     const slots: { time: string; available: boolean }[] = [];
     const capacityLimit = config.allowSimultaneousStaff === false ? 1 : config.simultaneousCapacity || 2;
@@ -577,8 +634,9 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
         const timeLabel = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 
         const booked = existing.filter((apt) => {
+          if (!apt || !(apt.time || '').trim()) return false;
           if (!isDateMatching(apt.date, selectedDate)) return false;
-          if (apt.status === 'cancelada') return false;
+          if (!isAppointmentConsumingQuota(apt)) return false;
 
           const aptStart = parseTimeToMinutes(apt.time);
           const aptDuration = 60;
@@ -603,17 +661,18 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     }
 
     return slots;
-  }, [selectedDate, config, businessData, activeService]);
+  }, [isSpecificTimeMode, selectedDate, config, businessData, activeService]);
 
-  // Set default time slot
+  // Set default time slot (only in specific-time mode)
   useEffect(() => {
+    if (!isSpecificTimeMode) return;
     if (availableTimeSlots.length > 0 && !selectedTime) {
       const firstAvail = availableTimeSlots.find((s) => s.available);
       if (firstAvail) {
         setSelectedTime(firstAvail.time);
       }
     }
-  }, [availableTimeSlots, selectedTime]);
+  }, [isSpecificTimeMode, availableTimeSlots, selectedTime]);
 
   // Handle form submission
   const handleSubmit = async (e: React.FormEvent) => {
@@ -624,8 +683,12 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
       setFormError(bt.errSelectService);
       return;
     }
-    if (!selectedDate || !selectedTime) {
+    if (!selectedDate || (isSpecificTimeMode && !selectedTime)) {
       setFormError(bt.errSelectDateTime);
+      return;
+    }
+    if (!isSpecificTimeMode && (!selectedDateQuota?.isWorkingDay || selectedDateQuota?.isFull)) {
+      setFormError(bt.errNoDailySpots);
       return;
     }
     if (!tutorName.trim() || !whatsappPhone.trim() || !petName.trim()) {
@@ -672,7 +735,9 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
       tutorName: tutorName.trim(),
       tutorPhone: formattedTutorPhone,
       serviceName: activeService.name,
-      time: `${selectedTime} hs`,
+      time: isSpecificTimeMode ? `${selectedTime} hs` : '',
+      bookingMode: isSpecificTimeMode ? 'specific_time' : 'daily_quota',
+      isArrivalOrder: !isSpecificTimeMode,
       date: selectedDate,
       status: 'pendiente',
       statusLabel: 'POR CONFIRMAR',
@@ -696,11 +761,42 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     };
 
     try {
-      const saved = await createPublicAppointment(businessData?.businessId || businessIdOrSlug, newApt, petData);
-      if (!saved && !isPreviewMode) {
-        setFormError(bt.errBookingFailed);
+      const saveResult = await createPublicAppointmentWithResult(
+        businessData?.businessId || businessIdOrSlug,
+        newApt,
+        petData
+      );
+      if (!saveResult.success && !isPreviewMode) {
+        if (saveResult.code === 'DAILY_QUOTA_FULL' || saveResult.code === 'CLOSED_DAY') {
+          setFormError(bt.errNoDailySpots);
+          // Refresh live appointments so spot badges reflect the latest occupancy immediately
+          fetchBusinessProfileWithStatus(businessIdOrSlug)
+            .then((refreshed) => {
+              if (refreshed.profile?.appointments) {
+                setBusinessData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        appointments: mergeAppointments(prev.appointments || [], refreshed.profile!.appointments)
+                      }
+                    : prev
+                );
+              }
+            })
+            .catch(() => {});
+        } else {
+          setFormError(bt.errBookingFailed);
+        }
         return;
       }
+      setBusinessData((prev) =>
+        prev
+          ? {
+              ...prev,
+              appointments: mergeAppointments(prev.appointments || [], [newApt])
+            }
+          : prev
+      );
       if (onAppointmentCreated) {
         onAppointmentCreated(newApt, petData);
       }
@@ -868,10 +964,29 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
             )}
 
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mt-3">
-              <span className="inline-flex items-center gap-1 bg-[#f5f2ff] text-[#2e004e] px-2.5 py-1 rounded-full text-[11px] font-bold">
-                <span className="material-symbols-outlined text-xs">schedule</span>
-                <span>{config.workingDays || bt.defaultWorkingDays} ({config.morningOpen || config.openTime} - {config.afternoonClose || config.closeTime})</span>
-              </span>
+              {isSpecificTimeMode ? (
+                <span className="inline-flex items-center gap-1 bg-[#f5f2ff] text-[#2e004e] px-2.5 py-1 rounded-full text-[11px] font-bold">
+                  <span className="material-symbols-outlined text-xs">schedule</span>
+                  <span>{config.workingDays || bt.defaultWorkingDays} ({config.morningOpen || config.openTime} - {config.afternoonClose || config.closeTime})</span>
+                </span>
+              ) : (
+                <>
+                  <span className="inline-flex items-center gap-1 bg-[#f5f2ff] text-[#2e004e] px-2.5 py-1 rounded-full text-[11px] font-bold">
+                    <span className="material-symbols-outlined text-xs">calendar_month</span>
+                    <span>{config.workingDays || bt.defaultWorkingDays}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 bg-[#fff8e1] text-[#7a5900] px-2.5 py-1 rounded-full text-[11px] font-bold border border-[#f9b900]/30">
+                    <span className="material-symbols-outlined text-xs">confirmation_number</span>
+                    <span>{bt.arrivalOrderNoticeTitle}</span>
+                  </span>
+                  {configuredGeneralHours && (
+                    <span className="inline-flex items-center gap-1 bg-[#f5f2ff] text-[#4b0878] px-2.5 py-1 rounded-full text-[11px] font-bold">
+                      <span className="material-symbols-outlined text-xs">schedule</span>
+                      <span>{configuredGeneralHours}</span>
+                    </span>
+                  )}
+                </>
+              )}
             </div>
           </div>
         </header>
@@ -913,9 +1028,15 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
                 <strong className="text-[#2e004e] font-bold">{createdAppointment.serviceName}</strong>
               </div>
 
-              <div className="flex justify-between items-center border-b border-[#cfc2d2]/30 pb-2.5">
-                <span className="text-[#7e7482] font-semibold">{bt.dateTimeLabel}</span>
-                <strong className="text-[#1a1a26] font-bold">{createdAppointment.date} {bt.atWord} {createdAppointment.time}</strong>
+              <div className="flex justify-between items-center border-b border-[#cfc2d2]/30 pb-2.5 gap-2">
+                <span className="text-[#7e7482] font-semibold">
+                  {isArrivalOrderAppointment(createdAppointment) ? bt.dateOnlyLabel : bt.dateTimeLabel}
+                </span>
+                <strong className="text-[#1a1a26] font-bold text-right">
+                  {isArrivalOrderAppointment(createdAppointment)
+                    ? `${createdAppointment.date} • ${bt.summaryArrivalOrder}`
+                    : `${createdAppointment.date} ${bt.atWord} ${createdAppointment.time}`}
+                </strong>
               </div>
 
               <div className="flex justify-between items-center pt-1">
@@ -944,13 +1065,20 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
               <div className="max-w-lg mx-auto">
                 <a
                   href={`https://wa.me/${config.phonePrefix.replace(/\+/g, '')}${config.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-                    formatTemplate(bt.waBookingMessage, {
-                      salonName: config.name,
-                      petName: createdAppointment.petName,
-                      date: createdAppointment.date || '',
-                      time: createdAppointment.time,
-                      serviceName: createdAppointment.serviceName
-                    })
+                    isArrivalOrderAppointment(createdAppointment)
+                      ? formatTemplate(bt.waBookingMessageArrivalOrder, {
+                          salonName: config.name,
+                          petName: createdAppointment.petName,
+                          date: createdAppointment.date || '',
+                          serviceName: createdAppointment.serviceName
+                        })
+                      : formatTemplate(bt.waBookingMessage, {
+                          salonName: config.name,
+                          petName: createdAppointment.petName,
+                          date: createdAppointment.date || '',
+                          time: createdAppointment.time,
+                          serviceName: createdAppointment.serviceName
+                        })
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -1130,25 +1258,34 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
                 <span className="w-6 h-6 rounded-full bg-[#2e004e] text-white text-xs font-bold flex items-center justify-center">
                   2
                 </span>
-                <h3 className="font-extrabold text-sm text-[#1a1a26]">
-                  {bt.selectDateTimeTitle}
-                </h3>
+                <div>
+                  <h3 className="font-extrabold text-sm text-[#1a1a26]">
+                    {isSpecificTimeMode ? bt.selectDateTimeTitle : bt.selectDateOnlyTitle}
+                  </h3>
+                  {!isSpecificTimeMode && (
+                    <p className="text-[11px] text-[#7e7482] font-medium">
+                      {bt.selectDateOnlySubtitle}
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="flex gap-2 overflow-x-auto pb-2 scrollbar-thin">
                 {availableDates.map((item, idx) => {
                   const isSelected = selectedDate === item.formatted;
                   const isWorking = item.isWorkingDay;
+                  const isDailyFull = !isSpecificTimeMode && item.quota.isFull;
+                  const isDisabled = !isWorking || isDailyFull;
 
                   return (
                     <button
                       key={idx}
                       type="button"
-                      disabled={!isWorking}
+                      disabled={isDisabled}
                       onClick={() => setSelectedDate(item.formatted)}
-                      className={`min-w-[68px] py-2 px-1 rounded-2xl flex flex-col items-center justify-center transition-all cursor-pointer ${
-                        !isWorking
-                          ? 'opacity-40 bg-gray-100 border border-gray-200 cursor-not-allowed'
+                      className={`min-w-[76px] py-2 px-2 rounded-2xl flex flex-col items-center justify-center transition-all cursor-pointer ${
+                        isDisabled
+                          ? 'opacity-45 bg-gray-100 border border-gray-200 cursor-not-allowed text-gray-500'
                           : isSelected
                           ? 'bg-[#2e004e] text-white shadow-md scale-105'
                           : 'bg-white border border-[#cfc2d2]/40 text-[#4c4451] hover:border-[#2e004e]'
@@ -1157,56 +1294,127 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
                       <span className="text-[10px] uppercase font-bold tracking-wider">{item.dayName}</span>
                       <span className="text-base font-black my-0.5">{item.dayNum}</span>
                       <span className="text-[9px] uppercase font-semibold">{item.monthName}</span>
+                      {!isSpecificTimeMode && (
+                        <span
+                          className={`mt-1 text-[9px] font-black px-1.5 py-0.2 rounded-full ${
+                            !isWorking
+                              ? 'bg-gray-200 text-gray-600'
+                              : isDailyFull
+                              ? 'bg-rose-100 text-rose-700'
+                              : isSelected
+                              ? 'bg-[#f9b900] text-[#261900]'
+                              : 'bg-[#f5f2ff] text-[#2e004e]'
+                          }`}
+                        >
+                          {!isWorking
+                            ? ct.closedLabel
+                            : isDailyFull
+                            ? bt.fullShortBadge
+                            : item.quota.remaining === 1
+                            ? bt.oneSpotShortBadge
+                            : formatTemplate(bt.spotsShortBadge, { count: item.quota.remaining })}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* 3. Time slots */}
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-full bg-[#2e004e] text-white text-xs font-bold flex items-center justify-center">
-                  3
-                </span>
-                <h3 className="font-extrabold text-sm text-[#1a1a26]">
-                  {bt.stepDateTime.replace('2. ', '')}
-                </h3>
-              </div>
-
-              {availableTimeSlots.length === 0 ? (
-                <p className="text-xs text-[#7e7482]">{bt.noSlotsAvailable}</p>
-              ) : (
-                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                  {availableTimeSlots.map((slot) => {
-                    const isSelected = selectedTime === slot.time;
-                    return (
-                      <button
-                        key={slot.time}
-                        type="button"
-                        disabled={!slot.available}
-                        onClick={() => setSelectedTime(slot.time)}
-                        className={`py-2 px-1 rounded-xl text-xs font-black transition-all cursor-pointer ${
-                          !slot.available
-                            ? 'opacity-40 bg-gray-100 text-gray-400 border border-gray-200 line-through cursor-not-allowed'
-                            : isSelected
-                            ? 'bg-[#2e004e] text-white shadow-xs scale-105'
-                            : 'bg-white text-[#4c4451] border border-[#cfc2d2]/40 hover:bg-gray-50'
-                        }`}
-                      >
-                        {slot.time}
-                      </button>
-                    );
-                  })}
+            {isSpecificTimeMode ? (
+              /* 3. Time slots (Specific-Time Mode) */
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-full bg-[#2e004e] text-white text-xs font-bold flex items-center justify-center">
+                    3
+                  </span>
+                  <h3 className="font-extrabold text-sm text-[#1a1a26]">
+                    {bt.stepDateTime.replace('2. ', '')}
+                  </h3>
                 </div>
-              )}
-            </div>
 
-            {/* 4. Owner and pet info */}
+                {availableTimeSlots.length === 0 ? (
+                  <p className="text-xs text-[#7e7482]">{bt.noSlotsAvailable}</p>
+                ) : (
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    {availableTimeSlots.map((slot) => {
+                      const isSelected = selectedTime === slot.time;
+                      return (
+                        <button
+                          key={slot.time}
+                          type="button"
+                          disabled={!slot.available}
+                          onClick={() => setSelectedTime(slot.time)}
+                          className={`py-2 px-1 rounded-xl text-xs font-black transition-all cursor-pointer ${
+                            !slot.available
+                              ? 'opacity-40 bg-gray-100 text-gray-400 border border-gray-200 line-through cursor-not-allowed'
+                              : isSelected
+                              ? 'bg-[#2e004e] text-white shadow-xs scale-105'
+                              : 'bg-white text-[#4c4451] border border-[#cfc2d2]/40 hover:bg-gray-50'
+                          }`}
+                        >
+                          {slot.time}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* Daily Quota & Arrival Order Notice Card (Daily-Quota Mode) */
+              selectedDateQuota && (
+                <div
+                  className={`rounded-2xl p-4 border space-y-2 ${
+                    !selectedDateQuota.isWorkingDay || selectedDateQuota.isFull
+                      ? 'bg-rose-50 border-rose-200 text-rose-900'
+                      : 'bg-[#f5f2ff] border-[#2e004e]/20 text-[#1a1a26]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-black text-[#2e004e]">
+                      <span className="material-symbols-outlined text-base text-[#f9b900]">confirmation_number</span>
+                      <span>{bt.arrivalOrderNoticeTitle}</span>
+                    </span>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-black ${
+                        !selectedDateQuota.isWorkingDay || selectedDateQuota.isFull
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-emerald-600 text-white'
+                      }`}
+                    >
+                      {!selectedDateQuota.isWorkingDay
+                        ? bt.closedDayMessage
+                        : selectedDateQuota.isFull
+                        ? bt.noSpotsAvailableLabel
+                        : selectedDateQuota.remaining === 1
+                        ? bt.oneSpotAvailableLabel
+                        : formatTemplate(bt.spotsAvailableLabel, { count: selectedDateQuota.remaining })}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#4c4451] leading-relaxed font-medium">
+                    {!selectedDateQuota.isWorkingDay
+                      ? bt.closedDayMessage
+                      : selectedDateQuota.isFull
+                      ? bt.errNoDailySpots
+                      : bt.arrivalOrderNoticeDesc}
+                  </p>
+                  {configuredGeneralHours && (
+                    <p className="text-[11px] font-bold text-[#4b0878] flex items-center gap-1 pt-0.5">
+                      <span className="material-symbols-outlined text-xs">schedule</span>
+                      <span>
+                        {bt.generalHoursInfo}: {configuredGeneralHours}
+                      </span>
+                    </p>
+                  )}
+                </div>
+              )
+            )}
+
+            {/* 4 (or 3 in daily mode). Owner and pet info */}
             <div className="space-y-3 pt-2 border-t border-[#cfc2d2]/30">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-[#2e004e] text-white text-xs font-bold flex items-center justify-center">
-                  4
+                  {isSpecificTimeMode ? 4 : 3}
                 </span>
                 <h3 className="font-extrabold text-sm text-[#1a1a26]">
                   {bt.tutorAndPetTitle}

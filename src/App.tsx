@@ -26,7 +26,8 @@ import {
   subscribeToBusinessReviews,
   updateAppointmentStatusOnServer,
   fetchLatestAppointmentsAndPets,
-  createInternalAppointment,
+  createInternalAppointmentWithResult,
+  AppointmentSaveResult,
   subscribeToBusinessSales,
   recordSaleInFirestore,
   syncPetToBackend,
@@ -65,7 +66,7 @@ import {
   materializePetFromAppointment,
   doesAppointmentMatchPet
 } from './utils/syncHelpers';
-import { isDateMatching } from './utils/scheduleUtils';
+import { isDateMatching, isArrivalOrderAppointment } from './utils/scheduleUtils';
 
 function extractPublicIdentifierPreservingCase(raw?: string | null): string {
   if (!raw) return '';
@@ -705,7 +706,7 @@ export default function App() {
             groomer: apt.groomer || 'Personal de turno',
             paymentStatus: apt.paymentStatus || 'cobrado',
             date: apt.date || dateIso.split('T')[0],
-            time: apt.time || 'En servicio',
+            time: apt.time || (isArrivalOrderAppointment(apt) ? getTranslations(currentLanguage).inSalonView.arrivalOrderValue : 'En servicio'),
             createdAt: apt.createdAt || dateIso,
             serviceStartedAt: apt.serviceStartedAt || dateIso,
             status: (apt.status as any) || 'en_salon'
@@ -1107,19 +1108,21 @@ export default function App() {
   const handleAddNewAppointment = async (
     newApt: Appointment,
     newPetData?: Partial<Pet>
-  ): Promise<boolean> => {
+  ): Promise<AppointmentSaveResult> => {
+    const prevAppointments = appointments;
+    const prevPets = pets;
     try {
       const currentBizId = activeAccount?.businessId || salonConfig?.id || 'biz_main';
       const nowIso = new Date().toISOString();
 
-      // 1. Duplicate Prevention: Check for existing appointment by ID or semantic match (same pet, tutor, date, time, service)
+      // 1. Duplicate Prevention: Check for existing appointment by ID or semantic match
       const existingApt = appointments.find(
         (a) =>
           a.id === newApt.id ||
           (a.petName?.trim().toLowerCase() === newApt.petName?.trim().toLowerCase() &&
             a.tutorName?.trim().toLowerCase() === newApt.tutorName?.trim().toLowerCase() &&
             isDateMatching(a.date, newApt.date) &&
-            a.time === newApt.time &&
+            (a.time || '') === (newApt.time || '') &&
             a.serviceName === newApt.serviceName)
       );
 
@@ -1262,13 +1265,30 @@ export default function App() {
         pets: sortedPets
       });
 
-      // 4. Save to Cloud Firestore & Server API
-      await createInternalAppointment(currentBizId, resolvedApt, petSnapshotPayload);
+      // 4. Save to Cloud Firestore & Server API with atomic quota check
+      const saveResult = await createInternalAppointmentWithResult(
+        currentBizId,
+        resolvedApt,
+        petSnapshotPayload
+      );
 
-      return true;
+      if (!saveResult.success && (saveResult.code === 'DAILY_QUOTA_FULL' || saveResult.code === 'CLOSED_DAY')) {
+        // Roll back optimistic state on quota conflict
+        setAppointments(prevAppointments);
+        setPets(prevPets);
+        await persistActiveBusinessData({
+          appointments: prevAppointments,
+          pets: prevPets
+        });
+        return saveResult;
+      }
+
+      return saveResult.success ? saveResult : { success: true };
     } catch (err) {
       console.error('[HANDLE ADD APPOINTMENT ERROR]', err);
-      return false;
+      setAppointments(prevAppointments);
+      setPets(prevPets);
+      return { success: false, code: 'ERROR' };
     }
   };
 
@@ -1334,7 +1354,7 @@ export default function App() {
             groomer: targetApt.groomer || 'Personal de turno',
             paymentStatus: targetApt.paymentStatus || 'cobrado',
             date: targetApt.date || nowIso.split('T')[0],
-            time: targetApt.time || 'En servicio',
+            time: targetApt.time || (isArrivalOrderAppointment(targetApt) ? getTranslations(currentLanguage).inSalonView.arrivalOrderValue : 'En servicio'),
             createdAt: nowIso,
             serviceStartedAt: nowIso,
             status: 'en_salon'
@@ -1593,14 +1613,10 @@ export default function App() {
                     <span className="text-white break-words font-medium">
                       ✂️ {newBookingNotification.serviceName}
                     </span>
-                    {newBookingNotification.time && (
-                      <>
-                        <span className="text-white/40">•</span>
-                        <span className="text-emerald-300 font-bold whitespace-nowrap">
-                          🕒 {newBookingNotification.time}
-                        </span>
-                      </>
-                    )}
+                    <span className="text-white/40">•</span>
+                    <span className="text-emerald-300 font-bold whitespace-nowrap">
+                      🕒 {newBookingNotification.time || appTr.agenda.arrivalOrderBadge}
+                    </span>
                   </div>
                 </div>
 
@@ -1742,15 +1758,16 @@ export default function App() {
           <NewAppointmentView
             onClose={() => setBookingFromRetention({ isOpen: false, pet: null })}
             onAppointmentCreated={async (newApt, newPetData) => {
-              const success = await handleAddNewAppointment(newApt, newPetData);
-              if (success !== false) {
+              const res = await handleAddNewAppointment(newApt, newPetData);
+              const succeeded = typeof res === 'object' && res !== null ? res.success : res !== false;
+              if (succeeded) {
                 const petKey = bookingFromRetention.pet?.id || newApt.petId;
                 if (petKey) {
                   setBookedRetentions((prev) => (prev.includes(petKey) ? prev : [...prev, petKey]));
                 }
                 setBookingFromRetention({ isOpen: false, pet: null });
               }
-              return success;
+              return res;
             }}
             salonName={salonConfig.name}
             salonAddress={salonConfig.address}

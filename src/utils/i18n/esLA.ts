@@ -179,7 +179,10 @@ export const esLA: Translations = {
     noSavedAccounts: 'No hay otras cuentas guardadas en este dispositivo.',
     createAdditionalBusiness: 'Crear nuevo negocio independiente',
     registeringInCloud: 'Registrando negocio en la nube...',
-    loginExistingTab: 'Iniciar sesión'
+    loginExistingTab: 'Iniciar sesión',
+    supportTitle: 'Soporte',
+    supportDesc: '¿Necesitas ayuda? Escríbenos directamente por WhatsApp.',
+    supportBtn: 'Soporte'
   },
 
   setup: {
@@ -281,7 +284,10 @@ export const esLA: Translations = {
     serviceStartedToast: 'Servicio iniciado. Venta registrada automáticamente.',
     aptConfirmedToast: 'Cita confirmada correctamente.',
     aptCancelledToast: 'Cita cancelada.',
-    aptCompletedToast: 'Cita marcada como completada.'
+    aptCompletedToast: 'Cita marcada como completada.',
+    noAssignedTimeShort: 'Sin horario',
+    arrivalOrderBadge: 'Por orden de llegada',
+    dailyQuotaRemainingSummary: 'Cupos hoy: {occupied}/{limit} ({remaining} disp.)'
   },
 
   inSalonView: {
@@ -306,7 +312,8 @@ export const esLA: Translations = {
     openProfileBtn: 'Abrir Ficha',
     readyToast: '¡Mascota marcada como lista para retirar!',
     deliveredToast: 'Servicio finalizado y entregado al tutor.',
-    whatsappReadyMessage: '¡Hola {tutorName}! 🐾 Te avisamos de *{salonName}* que *{petName}* ya está listo, limpio y hermoso para que puedas pasar a retirarlo. ✨'
+    whatsappReadyMessage: '¡Hola {tutorName}! 🐾 Te avisamos de *{salonName}* que *{petName}* ya está listo, limpio y hermoso para que puedas pasar a retirarlo. ✨',
+    arrivalOrderValue: 'Por orden de llegada'
   },
 
   clientsView: {
@@ -582,6 +589,19 @@ export const esLA: Translations = {
     googleMapsPlacePlaceholder: 'ej. Frente al parque central',
     openInMaps: 'Abrir en Maps',
     businessHours: 'Horarios de atención',
+    specificTimeBookingLabel: 'Reservas con horario específico',
+    specificTimeBookingDesc: 'Permite que tus clientes seleccionen una hora específica para su cita',
+    dailyQuotaModeTitle: 'Reservas por cupos diarios',
+    dailyQuotaModeDesc: 'Tus clientes podrán reservar una fecha sin seleccionar una hora específica. Las citas se atenderán por orden de llegada.',
+    dailyMaxAppointmentsLabel: 'Cupos máximos por día',
+    dailyMaxAppointmentsHint: 'Cantidad máxima de citas permitidas por día laborable.',
+    dailyQuotaUnit: 'cupos por día',
+    perDayQuotaOptionalLabel: 'Personalizar cupos por día de la semana (opcional)',
+    perDayQuotaHint: 'Si dejas un día sin valor específico, se aplicará el cupo diario general.',
+    generalHoursToggleLabel: 'Mostrar horario general en el enlace público (opcional)',
+    generalHoursToggleHint: 'Solo informativo; los clientes seguirán reservando sin elegir hora.',
+    generalOpenTimeLabel: 'Apertura general',
+    generalCloseTimeLabel: 'Cierre general',
     activeDaysLabel: 'Días laborables',
     workingDaysSummaryLabel: 'Texto descriptivo de días',
     openTimeLabel: 'Apertura',
@@ -946,7 +966,17 @@ export const esLA: Translations = {
     errMissingTutor: 'Por favor ingresa el nombre del tutor.',
     errMissingPhone: 'Por favor ingresa el teléfono / WhatsApp de contacto.',
     errMissingPet: 'Por favor ingresa el nombre de la mascota.',
-    errMissingBreed: 'Por favor ingresa la raza de la mascota.'
+    errMissingBreed: 'Por favor ingresa la raza de la mascota.',
+    arrivalOrderModeBanner: 'Modalidad por orden de llegada',
+    arrivalOrderModeDesc: 'Este negocio trabaja con cupos diarios sin horario asignado. La atención se realiza por orden de llegada.',
+    spotsAvailableCount: '{count} cupos disponibles',
+    oneSpotAvailable: '1 cupo disponible',
+    noSpotsAvailable: 'Sin cupos disponibles',
+    errNoDailyQuota: 'Ya no quedan cupos disponibles para esta fecha. Por favor elige otro día.',
+    noAssignedTimeLabel: 'Sin horario asignado',
+    arrivalOrderSubLabel: 'Por orden de llegada',
+    arrivalOrderWhatsAppValue: 'Por orden de llegada (sin horario asignado)',
+    dailyQuotaLabel: 'Cupos del día ({occupied}/{limit})'
   },
 
   publicBooking: {
@@ -1035,7 +1065,23 @@ export const esLA: Translations = {
     beforePhotoOptDesc: 'Sube una foto de tu mascota para que el peluquero pueda ver el estado de su manto antes de la cita.',
     ageFieldLabel: 'Edad de la mascota',
     ageFieldPlaceholder: 'Ej: 2 años / 8 meses',
-    weightFieldLabel: 'Peso aproximado (kg)'
+    weightFieldLabel: 'Peso aproximado (kg)',
+    stepDateOnly: '2. Fecha',
+    selectDateOnlyTitle: '¿Cuándo te gustaría visitarnos?',
+    selectDateOnlySubtitle: 'Elige una fecha disponible. La atención se realiza por orden de llegada.',
+    arrivalOrderNoticeTitle: 'Atención por orden de llegada',
+    arrivalOrderNoticeDesc: 'La atención se realiza por orden de llegada (sin horario asignado).',
+    generalHoursInfo: 'Horario de atención:',
+    spotsAvailableLabel: '{count} cupos disponibles',
+    oneSpotAvailableLabel: '1 cupo disponible',
+    noSpotsAvailableLabel: 'Sin cupos disponibles',
+    spotsShortBadge: '{count} cupos',
+    oneSpotShortBadge: '1 cupo',
+    fullShortBadge: 'Sin cupos',
+    errNoDailySpots: 'Ya no quedan cupos disponibles para esta fecha. Por favor elige otro día.',
+    summaryArrivalOrder: 'Por orden de llegada',
+    dateOnlyLabel: 'Fecha:',
+    waBookingMessageArrivalOrder: '¡Hola {salonName}! Acabo de solicitar un turno online para mi mascota {petName} el día {date} — atención por orden de llegada ({serviceName}).'
   },
 
   publicReview: {

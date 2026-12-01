@@ -7,6 +7,7 @@ import {
   buildCustomWhatsAppUrl,
   openWhatsAppUrl
 } from '../utils/phoneUtils';
+import { formatAppointmentTimeLabel } from '../utils/scheduleUtils';
 import { useTranslation } from '../utils/i18n/I18nContext';
 import { formatTemplate, formatDisplayDate } from '../utils/i18n/helpers';
 
@@ -74,7 +75,8 @@ export const ConfirmWhatsAppModal: React.FC<ConfirmWhatsAppModalProps> = ({
         time: appointment.time,
         tutorPhone: appointment.tutorPhone
       },
-      salonConfig.name
+      salonConfig.name,
+      mt.arrivalOrderWhatsAppValue
     );
 
     setMessageText(initialText);
@@ -102,7 +104,8 @@ export const ConfirmWhatsAppModal: React.FC<ConfirmWhatsAppModalProps> = ({
           time: appointment.time,
           tutorPhone: appointment.tutorPhone
         },
-        salonConfig.name
+        salonConfig.name,
+        mt.arrivalOrderWhatsAppValue
       );
       setMessageText(rendered);
       setFeedbackNotice(formatTemplate(mt.templateLoadedNotice, { title: tmpl.title }));
@@ -249,7 +252,7 @@ export const ConfirmWhatsAppModal: React.FC<ConfirmWhatsAppModalProps> = ({
             </div>
             <div className="flex items-center gap-2 text-white/80 font-medium text-[11px]">
               <span>📅 {appointment.date ? formatDisplayDate(appointment.date, lang) : ct.today}</span>
-              <span>⏰ {appointment.time}</span>
+              <span>⏰ {formatAppointmentTimeLabel(appointment, lang)}</span>
             </div>
           </div>
         </div>

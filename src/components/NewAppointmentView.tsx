@@ -3,7 +3,15 @@ import { Appointment, SalonConfig, Pet, BehaviorMood } from '../types';
 import { formatDateSpanish, compressImage } from '../utils/storage';
 import { formatPrice } from '../utils/priceUtils';
 import { TimeSelectPicker } from './TimeSelectPicker';
-import { validateCustomAppointmentTime } from '../utils/scheduleUtils';
+import {
+  validateCustomAppointmentTime,
+  isSpecificTimeBookingEnabled,
+  getDailyQuotaAvailability,
+  isDateMatching,
+  isAppointmentConsumingQuota,
+  getConfiguredGeneralHours
+} from '../utils/scheduleUtils';
+import type { AppointmentSaveResult } from '../utils/api';
 import { useTranslation } from '../utils/i18n/I18nContext';
 import {
   formatDisplayDate,
@@ -14,7 +22,10 @@ import {
 
 interface NewAppointmentViewProps {
   onClose: () => void;
-  onAppointmentCreated: (newApt: Appointment, newPetData?: Partial<Pet>) => Promise<boolean | void> | boolean | void;
+  onAppointmentCreated: (
+    newApt: Appointment,
+    newPetData?: Partial<Pet>
+  ) => Promise<AppointmentSaveResult | boolean | void> | AppointmentSaveResult | boolean | void;
   salonName?: string;
   salonAddress?: string;
   salonPhone?: string;
@@ -106,6 +117,12 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
 
   const totalPrice = serviceBasePrice + totalMedicationCost;
 
+  const isSpecificTimeMode = isSpecificTimeBookingEnabled(salonConfig);
+  const configuredGeneralHours = useMemo(
+    () => getConfiguredGeneralHours(salonConfig),
+    [salonConfig]
+  );
+
   // Step 2: Calendar & Date (ALWAYS begins from current real date)
   const today = useMemo(() => new Date(), []);
   const dayIndexToLetter = ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
@@ -120,6 +137,7 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
       const letter = dayIndexToLetter[d.getDay()];
       const isWorkingDay = activeDayLetters.includes(letter);
       const formatted = formatDateSpanish(d);
+      const quota = getDailyQuotaAvailability(salonConfig, existingAppointments, formatted);
 
       dates.push({
         dateObj: d,
@@ -128,25 +146,37 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
         monthShort: d.toLocaleDateString(dateLocale, { month: 'short' }),
         weekdayShort: d.toLocaleDateString(dateLocale, { weekday: 'short' }),
         isToday: i === 0,
-        isWorkingDay
+        isWorkingDay,
+        quota
       });
     }
     return dates;
-  }, [today, activeDayLetters, lang]);
+  }, [today, activeDayLetters, lang, salonConfig, existingAppointments]);
 
   const defaultSelectedDate = useMemo(() => {
     if (initialDate) {
-      const match = availableDates.find((d) => d.formatted === initialDate);
+      const match = availableDates.find((d) => isDateMatching(d.formatted, initialDate));
       if (match) return match.formatted;
+    }
+    if (!isSpecificTimeMode) {
+      const firstWithSpots = availableDates.find((d) => d.isWorkingDay && !d.quota.isFull);
+      if (firstWithSpots) return firstWithSpots.formatted;
     }
     const firstWorking = availableDates.find((d) => d.isWorkingDay);
     return firstWorking ? firstWorking.formatted : availableDates[0]?.formatted || formatDateSpanish(today);
-  }, [availableDates, today, initialDate]);
+  }, [availableDates, today, initialDate, isSpecificTimeMode]);
 
   const [selectedDate, setSelectedDate] = useState<string>(defaultSelectedDate);
 
-  // Step 3: Dynamic Time Slot Generation
+  const selectedDateQuota = useMemo(
+    () => getDailyQuotaAvailability(salonConfig, existingAppointments, selectedDate),
+    [salonConfig, existingAppointments, selectedDate]
+  );
+
+  // Step 3: Dynamic Time Slot Generation (only used when specific-time mode is enabled)
   const timeSlots = useMemo(() => {
+    if (!isSpecificTimeMode) return [];
+
     const morningOpen = salonConfig?.morningOpen || '08:00';
     const morningClose = salonConfig?.morningClose || '12:30';
     const hasDoubleShift = salonConfig?.hasDoubleShift ?? true;
@@ -179,7 +209,10 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
     for (let current = mStart; current + duration <= mEnd; current += step) {
       const timeStr = formatMins(current);
       const booked = existingAppointments.filter(
-        (a) => a.date === selectedDate && (a.time === timeStr || a.time.startsWith(timeStr))
+        (a) =>
+          isAppointmentConsumingQuota(a) &&
+          isDateMatching(a.date, selectedDate) &&
+          ((a.time || '') === timeStr || (a.time || '').startsWith(timeStr))
       ).length;
 
       slots.push({
@@ -196,7 +229,10 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
       for (let current = aStart; current + duration <= aEnd; current += step) {
         const timeStr = formatMins(current);
         const booked = existingAppointments.filter(
-          (a) => a.date === selectedDate && (a.time === timeStr || a.time.startsWith(timeStr))
+          (a) =>
+            isAppointmentConsumingQuota(a) &&
+            isDateMatching(a.date, selectedDate) &&
+            ((a.time || '') === timeStr || (a.time || '').startsWith(timeStr))
         ).length;
 
         slots.push({
@@ -208,7 +244,7 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
     }
 
     return slots;
-  }, [salonConfig, simultaneousCapacity, activeService, selectedDate, existingAppointments]);
+  }, [isSpecificTimeMode, salonConfig, simultaneousCapacity, activeService, selectedDate, existingAppointments]);
 
   const [selectedTime, setSelectedTime] = useState<string>('');
   const [isCustomTime, setIsCustomTime] = useState<boolean>(false);
@@ -216,7 +252,7 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
 
   // Real-time custom time validation against business hours, lunch break, capacity and overlaps
   const customValidation = useMemo(() => {
-    if (!salonConfig) {
+    if (!isSpecificTimeMode || !salonConfig) {
       return {
         isValid: true,
         isOutsideHours: false,
@@ -233,16 +269,17 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
       existingAppointments,
       lang
     });
-  }, [salonConfig, selectedDate, customTimeVal, activeService, existingAppointments, lang]);
+  }, [isSpecificTimeMode, salonConfig, selectedDate, customTimeVal, activeService, existingAppointments, lang]);
 
   React.useEffect(() => {
+    if (!isSpecificTimeMode) return;
     const firstAvail = timeSlots.find((s) => s.available);
     if (firstAvail) {
       setSelectedTime(firstAvail.time);
     } else if (timeSlots[0]) {
       setSelectedTime(timeSlots[0].time);
     }
-  }, [timeSlots, selectedDate]);
+  }, [isSpecificTimeMode, timeSlots, selectedDate]);
 
   // Step 4: Tutor & Pet Info (Unified fields matching public booking)
   const [tutorName, setTutorName] = useState(initialPet?.tutor?.name || '');
@@ -319,15 +356,24 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
       return;
     }
 
-    const effectiveTime = isCustomTime ? customValidation.formattedTime12 : selectedTime;
+    const effectiveTime = isSpecificTimeMode
+      ? (isCustomTime ? customValidation.formattedTime12 : selectedTime)
+      : '';
 
-    if (!effectiveTime) {
-      setFormError(mt.errSelectTime);
-      return;
-    }
-    if (isCustomTime && !customValidation.isValid) {
-      setFormError(customValidation.reason || mt.errInvalidCustomTime);
-      return;
+    if (isSpecificTimeMode) {
+      if (!effectiveTime) {
+        setFormError(mt.errSelectTime);
+        return;
+      }
+      if (isCustomTime && !customValidation.isValid) {
+        setFormError(customValidation.reason || mt.errInvalidCustomTime);
+        return;
+      }
+    } else {
+      if (!selectedDateQuota.isWorkingDay || selectedDateQuota.isFull) {
+        setFormError(mt.errNoDailyQuota);
+        return;
+      }
     }
     if (!tutorName.trim()) {
       setFormError(mt.errMissingTutor);
@@ -375,6 +421,8 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
       tutorPhone: whatsappPhone.trim(),
       serviceName: activeService.name,
       time: effectiveTime,
+      bookingMode: isSpecificTimeMode ? 'specific_time' : 'daily_quota',
+      isArrivalOrder: !isSpecificTimeMode,
       date: selectedDate,
       status: 'confirmada',
       statusLabel: 'CONFIRMADA',
@@ -417,8 +465,15 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
 
     try {
       const res = await onAppointmentCreated(newApt, newPetData);
-      if (res === false) {
-        setFormError(mt.errSaveDb);
+      const failed =
+        res === false ||
+        (typeof res === 'object' && res !== null && res.success === false);
+      if (failed) {
+        const isQuotaConflict =
+          typeof res === 'object' &&
+          res !== null &&
+          (res.code === 'DAILY_QUOTA_FULL' || res.code === 'CLOSED_DAY');
+        setFormError(isQuotaConflict ? mt.errNoDailyQuota : mt.errSaveDb);
         setIsSubmitting(false);
         isSubmittingRef.current = false;
       } else {
@@ -633,22 +688,31 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
               <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none">
                 {availableDates.map((item) => {
                   const isSelected = selectedDate === item.formatted;
+                  const isDisabled = !item.isWorkingDay || (!isSpecificTimeMode && item.quota.isFull);
+                  const spotBadge = !item.isWorkingDay
+                    ? ct.closedLabel
+                    : item.quota.remaining === 0
+                    ? t.publicBooking.fullShortBadge
+                    : item.quota.remaining === 1
+                    ? t.publicBooking.oneSpotShortBadge
+                    : formatTemplate(t.publicBooking.spotsShortBadge, { count: item.quota.remaining });
+
                   return (
                     <button
                       key={item.formatted}
                       type="button"
-                      disabled={!item.isWorkingDay}
+                      disabled={isDisabled}
                       onClick={() => {
-                        if (item.isWorkingDay) {
+                        if (!isDisabled) {
                           setSelectedDate(item.formatted);
                         }
                       }}
-                      className={`py-2 px-3 rounded-2xl min-w-[70px] text-center transition-all shrink-0 cursor-pointer ${
-                        !item.isWorkingDay
-                          ? 'bg-gray-100 text-gray-400 opacity-50 cursor-not-allowed border border-gray-200'
+                      className={`py-2 px-3 rounded-2xl min-w-[74px] text-center transition-all shrink-0 ${
+                        isDisabled
+                          ? 'bg-gray-100 text-gray-400 opacity-60 cursor-not-allowed border border-gray-200'
                           : isSelected
-                          ? 'bg-[#2e004e] text-white shadow-sm ring-2 ring-[#2e004e]/20'
-                          : 'bg-white text-[#1a1a26] border border-[#cfc2d2]/40 hover:bg-[#f5f2ff]'
+                          ? 'bg-[#2e004e] text-white shadow-sm ring-2 ring-[#2e004e]/20 cursor-pointer'
+                          : 'bg-white text-[#1a1a26] border border-[#cfc2d2]/40 hover:bg-[#f5f2ff] cursor-pointer'
                       }`}
                     >
                       <span className="block text-[10px] font-bold uppercase">
@@ -660,128 +724,204 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
                       <span className="block text-[10px] opacity-80">
                         {item.isWorkingDay ? item.monthShort : ct.closedLabel}
                       </span>
+                      {!isSpecificTimeMode && item.isWorkingDay && (
+                        <span
+                          className={`mt-1 inline-block px-1.5 py-0.5 rounded-md text-[9px] font-black leading-none ${
+                            item.quota.isFull
+                              ? 'bg-rose-100 text-rose-700'
+                              : isSelected
+                              ? 'bg-[#f9b900] text-[#261900]'
+                              : 'bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          {spotBadge}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
-            </div>
 
-            {/* 3. Selecciona el horario disponible */}
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-full bg-[#2e004e] text-white text-xs font-bold flex items-center justify-center">
-                    3
-                  </span>
-                  <h4 className="font-extrabold text-sm text-[#1a1a26]">
-                    {formatTemplate(mt.step3Times, { date: formatDisplayDate(selectedDate, lang) || selectedDate })}
-                  </h4>
-                </div>
-                {isCustomTime && (
-                  <span className="text-[11px] font-bold text-[#4b0878] bg-[#f5f2ff] px-2 py-0.5 rounded-full border border-[#cfc2d2]/40 flex items-center gap-1">
-                    <span className="material-symbols-outlined text-xs">edit_calendar</span>
-                    <span>{mt.customModeBadge}</span>
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                {timeSlots.map((slot) => {
-                  const isSelected = !isCustomTime && selectedTime === slot.time;
-                  return (
-                    <button
-                      key={slot.time}
-                      type="button"
-                      disabled={!slot.available}
-                      onClick={() => {
-                        if (slot.available) {
-                          setIsCustomTime(false);
-                          setSelectedTime(slot.time);
-                        }
-                      }}
-                      className={`py-2.5 px-2 rounded-xl text-center font-bold text-xs transition-all ${
-                        !slot.available
-                          ? 'bg-gray-100 text-gray-400 opacity-60 cursor-not-allowed line-through'
-                          : isSelected
-                          ? 'bg-[#2e004e] text-white shadow-xs'
-                          : 'bg-white text-[#1a1a26] border border-[#cfc2d2]/40 hover:bg-[#f5f2ff] cursor-pointer'
-                      }`}
-                    >
-                      {slot.time} {ct.hoursUnit}
-                    </button>
-                  );
-                })}
-
-                {/* Opción claramente identificada: Personalizado */}
-                <button
-                  type="button"
-                  onClick={() => setIsCustomTime(true)}
-                  className={`py-2.5 px-2 rounded-xl text-center font-bold text-xs transition-all flex items-center justify-center gap-1 cursor-pointer ${
-                    isCustomTime
-                      ? 'bg-[#2e004e] text-white shadow-xs ring-2 ring-[#2e004e]/20'
-                      : 'bg-white text-[#4b0878] border border-dashed border-[#4b0878]/60 hover:bg-[#f5f2ff]'
-                  }`}
-                  title={mt.customTimeHint}
-                >
-                  <span className="material-symbols-outlined text-sm">schedule</span>
-                  <span>{mt.customBtn}</span>
-                </button>
-              </div>
-
-              {timeSlots.length === 0 && !isCustomTime && (
-                <div className="p-3 bg-gray-50 rounded-2xl border border-dashed border-gray-300 text-xs text-[#7e7482] text-center">
-                  {mt.noAutoSlotsMsg}
-                </div>
-              )}
-
-              {/* Panel de Horario Personalizado con los 3 selectores */}
-              {isCustomTime && (
-                <div className="p-4 bg-gradient-to-br from-[#fcf8ff] to-[#f5f2ff] rounded-2xl border border-[#4b0878]/30 space-y-3 animate-in fade-in duration-150 shadow-xs">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h5 className="font-extrabold text-xs text-[#2e004e] flex items-center gap-1.5">
-                        <span className="material-symbols-outlined text-sm text-[#4b0878]">edit_calendar</span>
-                        <span>{mt.customTimeTitle}</span>
-                      </h5>
-                      <p className="text-[11px] text-[#7e7482]">
-                        {mt.customTimeHint}
-                      </p>
-                    </div>
-
-                    <div className="bg-white px-2.5 py-1 rounded-xl border border-[#cfc2d2]/60 shadow-2xs font-mono font-black text-xs text-[#2e004e]">
-                      {customValidation.formattedTime12}
-                    </div>
-                  </div>
-
-                  <TimeSelectPicker
-                    value={customTimeVal}
-                    onChange={(val12) => setCustomTimeVal(val12)}
-                  />
-
-                  {/* Feedback de validación en tiempo real contra horarios de negocio y superposiciones */}
-                  {!customValidation.isValid ? (
-                    <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl font-medium flex items-start gap-2 leading-relaxed">
-                      <span className="material-symbols-outlined text-base text-rose-600 shrink-0 mt-0.5">warning</span>
-                      <div>
-                        <strong className="block font-bold text-rose-900">{mt.timeUnavailableTitle}</strong>
-                        <span>{customValidation.reason}</span>
+              {!isSpecificTimeMode && (
+                <div className="p-4 bg-[#f5f2ff] rounded-2xl border border-[#cfc2d2]/50 space-y-2.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      <span className="material-symbols-outlined text-lg text-[#4b0878] shrink-0 mt-0.5">
+                        confirmation_number
+                      </span>
+                      <div className="min-w-0">
+                        <h5 className="font-extrabold text-xs text-[#2e004e]">
+                          {mt.arrivalOrderModeBanner}
+                        </h5>
+                        <p className="text-[11px] text-[#4c4451] mt-0.5 leading-snug">
+                          {mt.arrivalOrderModeDesc}
+                        </p>
                       </div>
                     </div>
-                  ) : (
-                    <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl font-bold flex items-center gap-2">
-                      <span className="material-symbols-outlined text-base text-emerald-600 shrink-0">check_circle</span>
-                      <span>{mt.timeValidNotice}</span>
+
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-black shrink-0 ${
+                        !selectedDateQuota.isWorkingDay || selectedDateQuota.isFull
+                          ? 'bg-rose-100 text-rose-700 border border-rose-200'
+                          : selectedDateQuota.remaining === 1
+                          ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                          : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      }`}
+                    >
+                      {!selectedDateQuota.isWorkingDay
+                        ? ct.closedLabel
+                        : selectedDateQuota.remaining === 0
+                        ? mt.noSpotsAvailable
+                        : selectedDateQuota.remaining === 1
+                        ? mt.oneSpotAvailable
+                        : formatTemplate(mt.spotsAvailableCount, { count: selectedDateQuota.remaining })}
+                    </span>
+                  </div>
+
+                  {selectedDateQuota.isWorkingDay && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-[#4c4451] font-semibold">
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#cfc2d2]/40 text-[#2e004e] font-bold">
+                        <span className="material-symbols-outlined text-xs">group</span>
+                        <span>
+                          {formatTemplate(mt.dailyQuotaLabel, {
+                            occupied: selectedDateQuota.occupied,
+                            limit: selectedDateQuota.limit
+                          })}
+                        </span>
+                      </span>
+
+                      {configuredGeneralHours && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-[#cfc2d2]/40">
+                          <span className="material-symbols-outlined text-xs text-[#4b0878]">schedule</span>
+                          <span>
+                            {t.publicBooking.generalHoursInfo} <strong className="text-[#1a1a26]">{configuredGeneralHours}</strong>
+                          </span>
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
               )}
             </div>
 
-            {/* 4. Datos del tutor y de la mascota (Unificados con el enlace público) */}
+            {/* 3. Selecciona el horario disponible (solo cuando la modalidad de horarios específicos está activa) */}
+            {isSpecificTimeMode && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-full bg-[#2e004e] text-white text-xs font-bold flex items-center justify-center">
+                      3
+                    </span>
+                    <h4 className="font-extrabold text-sm text-[#1a1a26]">
+                      {formatTemplate(mt.step3Times, { date: formatDisplayDate(selectedDate, lang) || selectedDate })}
+                    </h4>
+                  </div>
+                  {isCustomTime && (
+                    <span className="text-[11px] font-bold text-[#4b0878] bg-[#f5f2ff] px-2 py-0.5 rounded-full border border-[#cfc2d2]/40 flex items-center gap-1">
+                      <span className="material-symbols-outlined text-xs">edit_calendar</span>
+                      <span>{mt.customModeBadge}</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                  {timeSlots.map((slot) => {
+                    const isSelected = !isCustomTime && selectedTime === slot.time;
+                    return (
+                      <button
+                        key={slot.time}
+                        type="button"
+                        disabled={!slot.available}
+                        onClick={() => {
+                          if (slot.available) {
+                            setIsCustomTime(false);
+                            setSelectedTime(slot.time);
+                          }
+                        }}
+                        className={`py-2.5 px-2 rounded-xl text-center font-bold text-xs transition-all ${
+                          !slot.available
+                            ? 'bg-gray-100 text-gray-400 opacity-60 cursor-not-allowed line-through'
+                            : isSelected
+                            ? 'bg-[#2e004e] text-white shadow-xs'
+                            : 'bg-white text-[#1a1a26] border border-[#cfc2d2]/40 hover:bg-[#f5f2ff] cursor-pointer'
+                        }`}
+                      >
+                        {slot.time} {ct.hoursUnit}
+                      </button>
+                    );
+                  })}
+
+                  {/* Opción claramente identificada: Personalizado */}
+                  <button
+                    type="button"
+                    onClick={() => setIsCustomTime(true)}
+                    className={`py-2.5 px-2 rounded-xl text-center font-bold text-xs transition-all flex items-center justify-center gap-1 cursor-pointer ${
+                      isCustomTime
+                        ? 'bg-[#2e004e] text-white shadow-xs ring-2 ring-[#2e004e]/20'
+                        : 'bg-white text-[#4b0878] border border-dashed border-[#4b0878]/60 hover:bg-[#f5f2ff]'
+                    }`}
+                    title={mt.customTimeHint}
+                  >
+                    <span className="material-symbols-outlined text-sm">schedule</span>
+                    <span>{mt.customBtn}</span>
+                  </button>
+                </div>
+
+                {timeSlots.length === 0 && !isCustomTime && (
+                  <div className="p-3 bg-gray-50 rounded-2xl border border-dashed border-gray-300 text-xs text-[#7e7482] text-center">
+                    {mt.noAutoSlotsMsg}
+                  </div>
+                )}
+
+                {/* Panel de Horario Personalizado con los 3 selectores */}
+                {isCustomTime && (
+                  <div className="p-4 bg-gradient-to-br from-[#fcf8ff] to-[#f5f2ff] rounded-2xl border border-[#4b0878]/30 space-y-3 animate-in fade-in duration-150 shadow-xs">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h5 className="font-extrabold text-xs text-[#2e004e] flex items-center gap-1.5">
+                          <span className="material-symbols-outlined text-sm text-[#4b0878]">edit_calendar</span>
+                          <span>{mt.customTimeTitle}</span>
+                        </h5>
+                        <p className="text-[11px] text-[#7e7482]">
+                          {mt.customTimeHint}
+                        </p>
+                      </div>
+
+                      <div className="bg-white px-2.5 py-1 rounded-xl border border-[#cfc2d2]/60 shadow-2xs font-mono font-black text-xs text-[#2e004e]">
+                        {customValidation.formattedTime12}
+                      </div>
+                    </div>
+
+                    <TimeSelectPicker
+                      value={customTimeVal}
+                      onChange={(val12) => setCustomTimeVal(val12)}
+                    />
+
+                    {/* Feedback de validación en tiempo real contra horarios de negocio y superposiciones */}
+                    {!customValidation.isValid ? (
+                      <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 text-xs rounded-xl font-medium flex items-start gap-2 leading-relaxed">
+                        <span className="material-symbols-outlined text-base text-rose-600 shrink-0 mt-0.5">warning</span>
+                        <div>
+                          <strong className="block font-bold text-rose-900">{mt.timeUnavailableTitle}</strong>
+                          <span>{customValidation.reason}</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl font-bold flex items-center gap-2">
+                        <span className="material-symbols-outlined text-base text-emerald-600 shrink-0">check_circle</span>
+                        <span>{mt.timeValidNotice}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 4 (o 3 en modalidad por cupos). Datos del tutor y de la mascota */}
             <div className="space-y-4">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-[#2e004e] text-white text-xs font-bold flex items-center justify-center">
-                  4
+                  {isSpecificTimeMode ? 4 : 3}
                 </span>
                 <h4 className="font-extrabold text-sm text-[#1a1a26]">
                   {mt.step4Details}

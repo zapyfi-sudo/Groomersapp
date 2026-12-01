@@ -4,6 +4,7 @@ import {
   getBusinessFromFirestore,
   saveBusinessToFirestore,
   addAppointmentToFirestoreWithTimeout,
+  addAppointmentToFirestoreResultWithTimeout,
   updateAppointmentInFirestore,
   subscribeToBusinessAppointments,
   subscribeToBusinessPets,
@@ -536,15 +537,35 @@ export async function syncBusinessToServer(
   return promise;
 }
 
+export interface AppointmentSaveResult {
+  success: boolean;
+  code?: 'DAILY_QUOTA_FULL' | 'CLOSED_DAY' | 'ERROR';
+  error?: string;
+  limit?: number;
+  occupied?: number;
+  remaining?: number;
+}
+
+function rollbackLocalPublicAptCache(keys: string[], appointmentId: string) {
+  if (typeof window === 'undefined') return;
+  for (const key of keys) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const existing: Appointment[] = JSON.parse(raw);
+      localStorage.setItem(key, JSON.stringify(existing.filter((a) => a.id !== appointmentId)));
+    } catch {}
+  }
+}
+
 /**
- * Submits a new public appointment directly to Cloud Firestore and the Server API
- * using the canonical businessId so phone & computer read from the exact same record.
+ * Submits a new public appointment with sequential daily-quota enforcement across Server API and Cloud Firestore.
  */
-export async function createPublicAppointment(
+export async function createPublicAppointmentWithResult(
   businessIdOrSlug: string,
   appointment: Appointment,
   petData?: Partial<Pet>
-): Promise<boolean> {
+): Promise<AppointmentSaveResult> {
   const canonicalBizId = await resolveCanonicalBusinessId(businessIdOrSlug);
   const now = new Date().toISOString();
 
@@ -559,66 +580,98 @@ export async function createPublicAppointment(
     updatedAt: now
   };
 
-  // 1. Immediately update local storage cache for zero-delay feedback
-  if (typeof window !== 'undefined') {
-    try {
-      const keys = Array.from(
-        new Set([`agendacan_public_apts_${canonicalBizId}`, `agendacan_public_apts_${businessIdOrSlug}`])
-      );
-      for (const key of keys) {
+  const cacheKeys = Array.from(
+    new Set([`agendacan_public_apts_${canonicalBizId}`, `agendacan_public_apts_${businessIdOrSlug}`])
+  );
+
+  // 1. Check/Save on Server API first so server-side synchronous lock catches concurrency immediately
+  let serverOk = false;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(getApiUrl(`/api/businesses/${encodeURIComponent(canonicalBizId)}/appointments`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        appointment: appointmentToSave,
+        petData
+      })
+    });
+    clearTimeout(timeoutId);
+    const contentType = res.headers.get('content-type') || '';
+    if (res.status === 409 && contentType.includes('application/json')) {
+      const conflictData = await res.json().catch(() => null);
+      return {
+        success: false,
+        code: (conflictData?.code as any) || 'DAILY_QUOTA_FULL',
+        error: conflictData?.error,
+        limit: conflictData?.limit,
+        occupied: conflictData?.occupied,
+        remaining: 0
+      };
+    }
+    serverOk = res.ok && contentType.includes('application/json');
+  } catch (err) {
+    clearTimeout(timeoutId);
+    console.warn('Could not post public appointment to server API:', err);
+  }
+
+  // 2. Run Firestore transactional write
+  const fsResult = await addAppointmentToFirestoreResultWithTimeout(canonicalBizId, appointmentToSave, petData, 4500)
+    .catch(() => ({ success: false, code: 'ERROR' as const }));
+
+  if (!fsResult.success && (fsResult.code === 'DAILY_QUOTA_FULL' || fsResult.code === 'CLOSED_DAY')) {
+    if (serverOk) {
+      fetch(getApiUrl(`/api/businesses/${encodeURIComponent(canonicalBizId)}/appointments/${encodeURIComponent(appointmentToSave.id)}`), {
+        method: 'DELETE'
+      }).catch(() => {});
+    }
+    rollbackLocalPublicAptCache(cacheKeys, appointmentToSave.id);
+    return {
+      success: false,
+      code: fsResult.code,
+      limit: fsResult.limit,
+      occupied: fsResult.occupied,
+      remaining: 0
+    };
+  }
+
+  const ok = serverOk || fsResult.success;
+  if (ok && typeof window !== 'undefined') {
+    for (const key of cacheKeys) {
+      try {
         const existingRaw = localStorage.getItem(key);
         const existing: Appointment[] = existingRaw ? JSON.parse(existingRaw) : [];
         const deduped = [appointmentToSave, ...existing.filter((a) => a.id !== appointmentToSave.id)];
         localStorage.setItem(key, JSON.stringify(deduped.slice(0, 50)));
-      }
-    } catch {}
+      } catch {}
+    }
   }
 
-  // 2. Server API save task with bounded timeout
-  const serverTask = (async () => {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3500);
-    try {
-      const res = await fetch(getApiUrl(`/api/businesses/${encodeURIComponent(canonicalBizId)}/appointments`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          appointment: appointmentToSave,
-          petData
-        })
-      });
-      clearTimeout(timeoutId);
-      const contentType = res.headers.get('content-type') || '';
-      return res.ok && contentType.includes('application/json');
-    } catch (err) {
-      clearTimeout(timeoutId);
-      console.warn('Could not post public appointment to server API:', err);
-      return false;
-    }
-  })();
-
-  // 3. Firestore save task in parallel (always writes to businesses/{canonicalBizId}/appointments)
-  const firestoreTask = addAppointmentToFirestoreWithTimeout(canonicalBizId, appointmentToSave, petData, 4500)
-    .catch((err) => {
-      console.warn('[FIRESTORE APPOINTMENT ERROR]', err);
-      return false;
-    });
-
-  // 4. Wait for both bounded persistence tasks so a fast Server 404 never short-circuits Firestore
-  const [serverOk, firestoreOk] = await Promise.all([serverTask, firestoreTask]);
-  return serverOk || firestoreOk;
+  return ok ? { success: true } : { success: false, code: 'ERROR' };
 }
 
 /**
- * Submits an internal appointment created from Agenda to Cloud Firestore and Server API.
- * Preserves exact status & petSnapshot and guarantees persistence across devices.
+ * Backwards-compatible boolean wrapper for createPublicAppointment.
  */
-export async function createInternalAppointment(
+export async function createPublicAppointment(
   businessIdOrSlug: string,
   appointment: Appointment,
   petData?: Partial<Pet>
 ): Promise<boolean> {
+  const res = await createPublicAppointmentWithResult(businessIdOrSlug, appointment, petData);
+  return res.success;
+}
+
+/**
+ * Submits an internal appointment created from Agenda with quota enforcement across Server & Firestore.
+ */
+export async function createInternalAppointmentWithResult(
+  businessIdOrSlug: string,
+  appointment: Appointment,
+  petData?: Partial<Pet>
+): Promise<AppointmentSaveResult> {
   const canonicalBizId = await resolveCanonicalBusinessId(businessIdOrSlug);
   const now = new Date().toISOString();
   const appointmentToSave: Appointment = {
@@ -628,11 +681,63 @@ export async function createInternalAppointment(
     createdAt: appointment.createdAt || now,
     updatedAt: now
   };
+  const cacheKeys = [`agendacan_public_apts_${canonicalBizId}`];
 
-  // 1. Immediately update local storage mirror for fast offline recovery
-  if (typeof window !== 'undefined') {
+  let serverOk = false;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 4500);
+  try {
+    const res = await fetch(getApiUrl(`/api/businesses/${encodeURIComponent(canonicalBizId)}/appointments`), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        appointment: appointmentToSave,
+        petData
+      }),
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+    const contentType = res.headers.get('content-type') || '';
+    if (res.status === 409 && contentType.includes('application/json')) {
+      const conflictData = await res.json().catch(() => null);
+      return {
+        success: false,
+        code: (conflictData?.code as any) || 'DAILY_QUOTA_FULL',
+        error: conflictData?.error,
+        limit: conflictData?.limit,
+        occupied: conflictData?.occupied,
+        remaining: 0
+      };
+    }
+    serverOk = res.ok && contentType.includes('application/json');
+  } catch (err) {
+    clearTimeout(timeoutId);
+    console.warn('[SERVER APPOINTMENT POST ERROR/TIMEOUT]', err);
+  }
+
+  const fsResult = await addAppointmentToFirestoreResultWithTimeout(canonicalBizId, appointmentToSave, petData, 4500)
+    .catch(() => ({ success: false, code: 'ERROR' as const }));
+
+  if (!fsResult.success && (fsResult.code === 'DAILY_QUOTA_FULL' || fsResult.code === 'CLOSED_DAY')) {
+    if (serverOk) {
+      fetch(getApiUrl(`/api/businesses/${encodeURIComponent(canonicalBizId)}/appointments/${encodeURIComponent(appointmentToSave.id)}`), {
+        method: 'DELETE'
+      }).catch(() => {});
+    }
+    rollbackLocalPublicAptCache(cacheKeys, appointmentToSave.id);
+    return {
+      success: false,
+      code: fsResult.code,
+      limit: fsResult.limit,
+      occupied: fsResult.occupied,
+      remaining: 0
+    };
+  }
+
+  const ok = serverOk || fsResult.success;
+  if (ok && typeof window !== 'undefined') {
     try {
-      const key = `agendacan_public_apts_${canonicalBizId}`;
+      const key = cacheKeys[0];
       const existingRaw = localStorage.getItem(key);
       const existing: Appointment[] = existingRaw ? JSON.parse(existingRaw) : [];
       const updated = [appointmentToSave, ...existing.filter((a) => a.id !== appointmentToSave.id)];
@@ -640,39 +745,16 @@ export async function createInternalAppointment(
     } catch {}
   }
 
-  // 2. Server API save with safety timeout
-  const serverTask = (async () => {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4500);
-    try {
-      const res = await fetch(getApiUrl(`/api/businesses/${encodeURIComponent(canonicalBizId)}/appointments`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          appointment: appointmentToSave,
-          petData
-        }),
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
-      const contentType = res.headers.get('content-type') || '';
-      return res.ok && contentType.includes('application/json');
-    } catch (err) {
-      clearTimeout(timeoutId);
-      console.warn('[SERVER APPOINTMENT POST ERROR/TIMEOUT]', err);
-      return false;
-    }
-  })();
+  return ok ? { success: true } : { success: false, code: 'ERROR' };
+}
 
-  // 3. Cloud Firestore save in parallel so cross-device clients without local Express see it immediately
-  const firestoreTask = addAppointmentToFirestoreWithTimeout(canonicalBizId, appointmentToSave, petData, 4500)
-    .catch((err) => {
-      console.warn('[FIRESTORE BACKGROUND SYNC WARN]', err);
-      return false;
-    });
-
-  const [serverOk, firestoreOk] = await Promise.all([serverTask, firestoreTask]);
-  return serverOk || firestoreOk;
+export async function createInternalAppointment(
+  businessIdOrSlug: string,
+  appointment: Appointment,
+  petData?: Partial<Pet>
+): Promise<boolean> {
+  const res = await createInternalAppointmentWithResult(businessIdOrSlug, appointment, petData);
+  return res.success;
 }
 
 /**

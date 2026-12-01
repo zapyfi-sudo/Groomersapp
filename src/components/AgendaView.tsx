@@ -14,7 +14,15 @@ import {
 } from '../utils/i18n/helpers';
 import { formatPrice } from '../utils/priceUtils';
 import { formatDateSpanish } from '../utils/storage';
-import { isDateMatching } from '../utils/scheduleUtils';
+import {
+  isDateMatching,
+  isSpecificTimeBookingEnabled,
+  getDailyQuotaAvailability,
+  formatAppointmentTimeLabel,
+  isArrivalOrderAppointment,
+  parseTimeToMinutes
+} from '../utils/scheduleUtils';
+import type { AppointmentSaveResult } from '../utils/api';
 import {
   normalizeAppointmentStatus,
   mergeAppointments,
@@ -26,7 +34,10 @@ interface AgendaViewProps {
   pets: Pet[];
   onSelectPet: (pet: Pet) => void;
   onNavigateToRetention: () => void;
-  onAddNewAppointment: (newApt: Appointment, newPetData?: Partial<Pet>) => Promise<boolean | void> | boolean | void;
+  onAddNewAppointment: (
+    newApt: Appointment,
+    newPetData?: Partial<Pet>
+  ) => Promise<AppointmentSaveResult | boolean | void> | AppointmentSaveResult | boolean | void;
   onUpdateAppointmentStatus?: (
     appointmentId: string,
     status: string,
@@ -131,15 +142,36 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     (a) => normalizeAppointmentStatus(a.status, a.statusLabel) === 'por_retirar'
   ).length;
 
+  const sortAppointmentsChronologically = (list: Appointment[]) => {
+    return [...list].sort((a, b) => {
+      const aUntimed = isArrivalOrderAppointment(a);
+      const bUntimed = isArrivalOrderAppointment(b);
+      if (aUntimed !== bUntimed) {
+        return aUntimed ? 1 : -1;
+      }
+      if (!aUntimed && !bUntimed) {
+        const diff = parseTimeToMinutes(a.time) - parseTimeToMinutes(b.time);
+        if (diff !== 0) return diff;
+      }
+      const orderA = String(a.createdAt || a.id || '');
+      const orderB = String(b.createdAt || b.id || '');
+      return orderA.localeCompare(orderB);
+    });
+  };
+
   // Selected date's appointments
   const selectedDayAppointments = useMemo(() => {
-    return dedupedAppointments.filter((a) => isDateMatching(a.date, selectedDateFormatted));
+    return sortAppointmentsChronologically(
+      dedupedAppointments.filter((a) => isDateMatching(a.date, selectedDateFormatted))
+    );
   }, [dedupedAppointments, selectedDateFormatted]);
 
   // All pending confirmation appointments across any date
   const allPendingAppointments = useMemo(() => {
-    return dedupedAppointments.filter(
-      (a) => normalizeAppointmentStatus(a.status, a.statusLabel) === 'pendiente'
+    return sortAppointmentsChronologically(
+      dedupedAppointments.filter(
+        (a) => normalizeAppointmentStatus(a.status, a.statusLabel) === 'pendiente'
+      )
     );
   }, [dedupedAppointments]);
 
@@ -169,9 +201,12 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
   const handleAppointmentCreated = async (
     newApt: Appointment,
     newPetData?: Partial<Pet>
-  ): Promise<boolean> => {
+  ): Promise<AppointmentSaveResult | boolean> => {
     const res = await onAddNewAppointment(newApt, newPetData);
-    if (res !== false) {
+    const failed =
+      res === false ||
+      (typeof res === 'object' && res !== null && res.success === false);
+    if (!failed) {
       // Auto-navigate to appointment date so it immediately displays on the calendar
       if (newApt.date) {
         setSelectedDateFormatted(newApt.date);
@@ -181,9 +216,9 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       setFilterStatus('todos');
       setToastMessage(`${newApt.petName} — ${t.modals.appointmentCreatedToast}`);
       setTimeout(() => setToastMessage(null), 3500);
-      return true;
+      return typeof res === 'object' && res !== null ? res : true;
     }
-    return false;
+    return typeof res === 'object' && res !== null ? res : false;
   };
 
   // Helper to find the week offset corresponding to a given formatted date
@@ -291,8 +326,13 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     }
   };
 
-  // Capacity display
+  // Capacity / daily quota display
   const effectiveCapacity = salonConfig.allowSimultaneousStaff === false ? 1 : salonConfig.simultaneousCapacity || 1;
+  const isSpecificTimeMode = isSpecificTimeBookingEnabled(salonConfig);
+  const todayQuota = useMemo(
+    () => getDailyQuotaAvailability(salonConfig, dedupedAppointments, todayFormatted),
+    [salonConfig, dedupedAppointments, todayFormatted]
+  );
 
   return (
     <div className="flex flex-col w-full pb-32 max-w-7xl mx-auto">
@@ -344,7 +384,15 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
               </div>
 
               <span className="text-[11px] text-[#f9b900] font-bold">
-                {at.simultaneousCapacity}: {effectiveCapacity}
+                {isSpecificTimeMode
+                  ? `${at.simultaneousCapacity}: ${effectiveCapacity}`
+                  : todayQuota.isWorkingDay
+                  ? formatTemplate(at.dailyQuotaRemainingSummary, {
+                      occupied: todayQuota.occupied,
+                      limit: todayQuota.limit,
+                      remaining: todayQuota.remaining
+                    })
+                  : at.closedBadge}
               </span>
             </div>
 
@@ -670,18 +718,26 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     }`}
                   >
                     <div className="flex items-start gap-3.5 min-w-0">
-                      <div className={`w-14 h-12 rounded-2xl flex flex-col items-center justify-center shrink-0 border font-mono text-[11px] font-black px-1 text-center ${
+                      <div className={`min-w-[3.75rem] max-w-[6.25rem] min-h-12 py-1.5 rounded-2xl flex flex-col items-center justify-center shrink-0 border font-mono text-[11px] font-black px-2 text-center ${
                         isPending
                           ? 'bg-amber-100 text-amber-900 border-amber-300'
                           : 'bg-[#f5f2ff] text-[#4b0878] border-[#cfc2d2]/30'
                       }`}>
-                        <span className="leading-tight">{apt.time}</span>
+                        <span className="leading-tight break-words">
+                          {formatAppointmentTimeLabel(apt, lang, 'short')}
+                        </span>
                       </div>
 
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <h4 className="font-extrabold text-sm text-[#1a1a26] truncate">{apt.petName}</h4>
                           <span className="text-[11px] text-[#7e7482]">({apt.breed})</span>
+                          {isArrivalOrderAppointment(apt) && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#f5f2ff] text-[#4b0878] border border-[#cfc2d2]/50 text-[10px] font-black">
+                              <span className="material-symbols-outlined text-xs">confirmation_number</span>
+                              <span>{at.arrivalOrderBadge}</span>
+                            </span>
+                          )}
                           {/* Date badge if viewing all pending appointments or not today */}
                           {(filterStatus === 'por_confirmar' || !isDateMatching(apt.date, todayFormatted)) && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#2e004e] text-[#f9b900] text-[10px] font-black">
@@ -834,11 +890,14 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
         <NewAppointmentView
           onClose={() => setIsNewAptModalOpen(false)}
           onAppointmentCreated={async (newApt, newPetData) => {
-            const success = await handleAppointmentCreated(newApt, newPetData);
-            if (success !== false) {
+            const result = await handleAppointmentCreated(newApt, newPetData);
+            const succeeded =
+              result !== false &&
+              !(typeof result === 'object' && result !== null && result.success === false);
+            if (succeeded) {
               setIsNewAptModalOpen(false);
             }
-            return success;
+            return result;
           }}
           salonName={salonConfig.name}
           salonAddress={salonConfig.address}

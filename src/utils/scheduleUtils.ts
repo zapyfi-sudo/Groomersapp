@@ -134,9 +134,9 @@ export function timeTo12H(raw?: string): string {
 }
 
 /**
- * Parses common Spanish, ISO, or slash-separated date strings into a local calendar key YYYY-MM-DD.
+ * Parses common Spanish, English, Portuguese, ISO, or slash-separated date strings into a local calendar key YYYY-MM-DD.
  */
-function toCalendarDateKey(raw?: string): string | null {
+export function toCalendarDateKey(raw?: string): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -146,7 +146,7 @@ function toCalendarDateKey(raw?: string): string | null {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
 
-  if (clean === 'hoy') {
+  if (clean === 'hoy' || clean === 'today' || clean === 'hoje') {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   }
@@ -168,21 +168,22 @@ function toCalendarDateKey(raw?: string): string | null {
   }
 
   const months: Record<string, string> = {
-    enero: '01', ene: '01',
-    febrero: '02', feb: '02',
-    marzo: '03', mar: '03',
-    abril: '04', abr: '04',
-    mayo: '05', may: '05',
-    junio: '06', jun: '06',
-    julio: '07', jul: '07',
-    agosto: '08', ago: '08',
-    septiembre: '09', setiembre: '09', sept: '09', sep: '09', set: '09',
-    octubre: '10', oct: '10',
-    noviembre: '11', nov: '11',
-    diciembre: '12', dic: '12'
+    enero: '01', ene: '01', january: '01', jan: '01', janeiro: '01',
+    febrero: '02', feb: '02', february: '02', fevereiro: '02', fev: '02',
+    marzo: '03', mar: '03', march: '03', marco: '03',
+    abril: '04', abr: '04', april: '04', apr: '04',
+    mayo: '05', may: '05', maio: '05', mai: '05',
+    junio: '06', jun: '06', june: '06', junho: '06',
+    julio: '07', jul: '07', july: '07', julho: '07',
+    agosto: '08', ago: '08', august: '08', aug: '08',
+    septiembre: '09', setiembre: '09', sept: '09', sep: '09', set: '09', september: '09', setembro: '09',
+    octubre: '10', oct: '10', october: '10', outubro: '10', out: '10',
+    noviembre: '11', nov: '11', november: '11', novembro: '11',
+    diciembre: '12', dic: '12', december: '12', dec: '12', dezembro: '12', dez: '12'
   };
 
-  const textMatch = clean.match(/(\d{1,2})\s+(?:de\s+)?([a-z]+)\.?(?:\s+(?:de\s+)?(\d{4}))?/i);
+  // Day-Month-Year ("15 de octubre de 2026", "15 oct 2026", "15 de outubro de 2026")
+  const textMatch = clean.match(/(\d{1,2})\s+(?:de\s+)?([a-z]+)\.?(?:\s*,?\s*(?:de\s+)?(\d{4}))?/i);
   if (textMatch) {
     const day = textMatch[1].padStart(2, '0');
     const monthKey = textMatch[2];
@@ -193,7 +194,186 @@ function toCalendarDateKey(raw?: string): string | null {
     }
   }
 
+  // Month-Day-Year ("October 15, 2026", "Nov 30 2026")
+  const enTextMatch = clean.match(/([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{4}))?/i);
+  if (enTextMatch) {
+    const month = months[enTextMatch[1]];
+    const day = enTextMatch[2].padStart(2, '0');
+    const year = enTextMatch[3] || String(new Date().getFullYear());
+    if (month) {
+      return `${year}-${month}-${day}`;
+    }
+  }
+
   return null;
+}
+
+export type WeekdayLetter = 'L' | 'M' | 'X' | 'J' | 'V' | 'S' | 'D';
+
+const JS_DAY_TO_LETTER: WeekdayLetter[] = ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
+
+/**
+ * Resolves the AgendaCan weekday code ('L','M','X','J','V','S','D') for a Date or date string.
+ */
+export function getWeekdayLetterForDate(dateOrStr: Date | string): WeekdayLetter | null {
+  if (dateOrStr instanceof Date) {
+    return isNaN(dateOrStr.getTime()) ? null : JS_DAY_TO_LETTER[dateOrStr.getDay()];
+  }
+  const key = toCalendarDateKey(dateOrStr);
+  if (!key) return null;
+  const [y, m, d] = key.split('-').map((n) => parseInt(n, 10));
+  if (!y || !m || !d) return null;
+  const local = new Date(y, m - 1, d);
+  return isNaN(local.getTime()) ? null : JS_DAY_TO_LETTER[local.getDay()];
+}
+
+/**
+ * Checks whether the business is configured to use specific time-slot bookings.
+ * Defaults to true when undefined so every existing business remains 100% unchanged.
+ */
+export function isSpecificTimeBookingEnabled(config?: Partial<SalonConfig> | null): boolean {
+  return config?.useSpecificTimeBooking !== false;
+}
+
+/**
+ * Returns formatted general operating hours string ONLY when explicitly configured and enabled
+ * in daily-quota mode. Never fabricates default hours.
+ */
+export function getConfiguredGeneralHours(config?: Partial<SalonConfig> | null): string | null {
+  if (!config || !config.showGeneralHoursInDailyMode) return null;
+  const open = (config.generalOpenTime || '').trim();
+  const close = (config.generalCloseTime || '').trim();
+  if (!open || !close) return null;
+  return `${open} - ${close}`;
+}
+
+/**
+ * Returns the maximum daily appointment quota for a specific date.
+ * Returns 0 if the day is closed according to activeDays.
+ */
+export function getDailyQuotaLimitForDate(
+  config: Partial<SalonConfig> | null | undefined,
+  dateOrStr: Date | string
+): number {
+  const dayLetter = getWeekdayLetterForDate(dateOrStr);
+  const activeDays = Array.isArray(config?.activeDays) && config!.activeDays!.length > 0
+    ? config!.activeDays!
+    : ['L', 'M', 'X', 'J', 'V', 'S'];
+
+  if (dayLetter && !activeDays.includes(dayLetter)) {
+    return 0;
+  }
+
+  if (dayLetter && config?.dailyQuotaByDay && config.dailyQuotaByDay[dayLetter] !== undefined) {
+    const customDayLimit = Number(config.dailyQuotaByDay[dayLetter]);
+    if (Number.isFinite(customDayLimit) && customDayLimit >= 0) {
+      return Math.floor(customDayLimit);
+    }
+  }
+
+  const baseLimit = Number(config?.dailyMaxAppointments);
+  if (Number.isFinite(baseLimit) && baseLimit >= 1) {
+    return Math.floor(baseLimit);
+  }
+  return 10;
+}
+
+/**
+ * Checks if an appointment status consumes a daily spot (everything except cancelled).
+ */
+export function isAppointmentConsumingQuota(apt?: Partial<Appointment> | null): boolean {
+  if (!apt) return false;
+  const st = String(apt.status || '').toLowerCase().trim();
+  const lbl = String(apt.statusLabel || '').toUpperCase().trim();
+  return st !== 'cancelada' && st !== 'cancelled' && lbl !== 'CANCELADA' && lbl !== 'CANCELLED' && lbl !== 'ANULADA';
+}
+
+/**
+ * Counts active (non-cancelled) appointments on a given date for daily quota calculations.
+ */
+export function countActiveAppointmentsForDate(
+  appointments: Appointment[] | undefined,
+  targetDate: string
+): number {
+  if (!Array.isArray(appointments) || !targetDate) return 0;
+  const seenIds = new Set<string>();
+  let count = 0;
+
+  for (const apt of appointments) {
+    if (!apt || !isAppointmentConsumingQuota(apt)) continue;
+    if (!isDateMatching(apt.date, targetDate)) continue;
+    if (apt.id) {
+      if (seenIds.has(apt.id)) continue;
+      seenIds.add(apt.id);
+    }
+    count++;
+  }
+  return count;
+}
+
+export interface DailyQuotaAvailability {
+  isWorkingDay: boolean;
+  limit: number;
+  occupied: number;
+  remaining: number;
+  isFull: boolean;
+}
+
+/**
+ * Computes real-time daily quota availability for a business on a given date.
+ */
+export function getDailyQuotaAvailability(
+  config: Partial<SalonConfig> | null | undefined,
+  appointments: Appointment[] | undefined,
+  targetDate: string
+): DailyQuotaAvailability {
+  const limit = getDailyQuotaLimitForDate(config, targetDate);
+  if (limit <= 0) {
+    return {
+      isWorkingDay: false,
+      limit: 0,
+      occupied: 0,
+      remaining: 0,
+      isFull: true
+    };
+  }
+  const occupied = countActiveAppointmentsForDate(appointments, targetDate);
+  const remaining = Math.max(0, limit - occupied);
+  return {
+    isWorkingDay: true,
+    limit,
+    occupied,
+    remaining,
+    isFull: remaining <= 0
+  };
+}
+
+/**
+ * Detects whether an appointment is an arrival-order / untimed booking.
+ */
+export function isArrivalOrderAppointment(apt?: Partial<Appointment> | null): boolean {
+  if (!apt) return false;
+  return Boolean(apt.isArrivalOrder || apt.bookingMode === 'daily_quota' || !(apt.time || '').trim());
+}
+
+/**
+ * Returns the clean localized display string for an appointment's time
+ * ("Sin horario asignado" / localized equivalent when untimed, never "00:00").
+ */
+export function formatAppointmentTimeLabel(
+  apt: Partial<Appointment> | null | undefined,
+  lang: AppLanguage = 'es-LA',
+  variant: 'full' | 'short' = 'full'
+): string {
+  const rawTime = (apt?.time || '').trim();
+  if (rawTime && !apt?.isArrivalOrder && apt?.bookingMode !== 'daily_quota') {
+    return rawTime;
+  }
+  if (rawTime && isArrivalOrderAppointment(apt)) {
+    return rawTime;
+  }
+  const tr = getTranslations(lang);
+  return variant === 'short' ? tr.agenda.noAssignedTimeShort : tr.modals.noAssignedTimeLabel;
 }
 
 /**
@@ -259,11 +439,10 @@ export function generateAvailableTimeSlots({
       ? 1
       : Math.max(1, config.simultaneousCapacity || 2);
 
-  // Filter out cancelled appointments on this date
+  // Filter out cancelled and untimed arrival-order appointments when checking clock overlaps
   const activeAppointmentsOnDate = existingAppointments.filter((a) => {
-    if (!a || !a.time) return false;
-    const isCancelled = a.status === 'cancelada' || a.statusLabel === 'CANCELADA';
-    if (isCancelled) return false;
+    if (!a || !(a.time || '').trim()) return false;
+    if (!isAppointmentConsumingQuota(a)) return false;
     return isDateMatching(a.date, selectedDate);
   });
 
@@ -461,9 +640,8 @@ export function validateCustomAppointmentTime({
       : Math.max(1, config.simultaneousCapacity || 2);
 
   const activeAppointmentsOnDate = existingAppointments.filter((a) => {
-    if (!a || !a.time) return false;
-    const isCancelled = a.status === 'cancelada' || a.statusLabel === 'CANCELADA';
-    if (isCancelled) return false;
+    if (!a || !(a.time || '').trim()) return false;
+    if (!isAppointmentConsumingQuota(a)) return false;
     return isDateMatching(a.date, selectedDate);
   });
 

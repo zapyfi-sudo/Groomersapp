@@ -200,6 +200,9 @@ export interface Translations {
     createAdditionalBusiness: string;
     registeringInCloud: string;
     loginExistingTab: string;
+    supportTitle: string;
+    supportDesc: string;
+    supportBtn: string;
   };
 
   // Onboarding Setup (SalonSetupView)
@@ -304,6 +307,9 @@ export interface Translations {
     aptConfirmedToast: string;
     aptCancelledToast: string;
     aptCompletedToast: string;
+    noAssignedTimeShort: string;
+    arrivalOrderBadge: string;
+    dailyQuotaRemainingSummary: string; // {occupied}, {limit}, {remaining}
   };
 
   // In Salon View
@@ -330,6 +336,7 @@ export interface Translations {
     readyToast: string;
     deliveredToast: string;
     whatsappReadyMessage: string; // {tutorName}, {petName}, {salonName}
+    arrivalOrderValue: string;
   };
 
   // Pet List / Clients View
@@ -613,6 +620,19 @@ export interface Translations {
     openInMaps: string;
     // Schedule & Staff
     businessHours: string;
+    specificTimeBookingLabel: string;
+    specificTimeBookingDesc: string;
+    dailyQuotaModeTitle: string;
+    dailyQuotaModeDesc: string;
+    dailyMaxAppointmentsLabel: string;
+    dailyMaxAppointmentsHint: string;
+    dailyQuotaUnit: string;
+    perDayQuotaOptionalLabel: string;
+    perDayQuotaHint: string;
+    generalHoursToggleLabel: string;
+    generalHoursToggleHint: string;
+    generalOpenTimeLabel: string;
+    generalCloseTimeLabel: string;
     activeDaysLabel: string;
     workingDaysSummaryLabel: string;
     openTimeLabel: string;
@@ -994,6 +1014,16 @@ export interface Translations {
     errMissingPhone: string;
     errMissingPet: string;
     errMissingBreed: string;
+    arrivalOrderModeBanner: string;
+    arrivalOrderModeDesc: string;
+    spotsAvailableCount: string; // {count}
+    oneSpotAvailable: string;
+    noSpotsAvailable: string;
+    errNoDailyQuota: string;
+    noAssignedTimeLabel: string;
+    arrivalOrderSubLabel: string;
+    arrivalOrderWhatsAppValue: string;
+    dailyQuotaLabel: string; // {occupied}, {limit}
   };
 
   // Public Booking Page
@@ -1084,6 +1114,22 @@ export interface Translations {
     ageFieldLabel: string;
     ageFieldPlaceholder: string;
     weightFieldLabel: string;
+    stepDateOnly: string;
+    selectDateOnlyTitle: string;
+    selectDateOnlySubtitle: string;
+    arrivalOrderNoticeTitle: string;
+    arrivalOrderNoticeDesc: string;
+    generalHoursInfo: string;
+    spotsAvailableLabel: string; // {count}
+    oneSpotAvailableLabel: string;
+    noSpotsAvailableLabel: string;
+    spotsShortBadge: string; // {count}
+    oneSpotShortBadge: string;
+    fullShortBadge: string;
+    errNoDailySpots: string;
+    summaryArrivalOrder: string;
+    dateOnlyLabel: string;
+    waBookingMessageArrivalOrder: string; // {salonName}, {petName}, {date}, {serviceName}
   };
 
   // Public Review Page

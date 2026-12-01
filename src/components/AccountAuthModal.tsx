@@ -10,6 +10,10 @@ import {
 } from '../utils/firebase';
 import { AppLanguage, LANGUAGE_OPTIONS, useTranslation } from '../utils/i18n';
 
+// Sustituye NUMERO_DE_WHATSAPP por el número oficial de soporte en formato internacional sin "+" ni espacios (ej. 593991234567)
+export const SUPPORT_WHATSAPP_NUMBER = 'NUMERO_DE_WHATSAPP';
+export const SUPPORT_WHATSAPP_URL = `https://wa.me/${SUPPORT_WHATSAPP_NUMBER}`;
+
 interface AccountAuthModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -410,6 +414,22 @@ export const AccountAuthModal: React.FC<AccountAuthModalProps> = ({
                     );
                   })
                 )}
+              </div>
+
+              {/* Soporte por WhatsApp (inmediatamente encima de Cerrar sesión) */}
+              <div className="pt-4 border-t border-[#cfc2d2]/40 flex items-center justify-between gap-3">
+                <span className="text-xs text-[#7e7482]">
+                  {t.auth.supportDesc}
+                </span>
+                <a
+                  href={SUPPORT_WHATSAPP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shrink-0 no-underline"
+                >
+                  <span className="material-symbols-outlined text-base">support_agent</span>
+                  {t.auth.supportBtn}
+                </a>
               </div>
 
               {/* Cerrar Sesión Button */}

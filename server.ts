@@ -51,6 +51,124 @@ function cleanString(str?: string): string {
     .replace(/[^a-z0-9_-]/g, ''); // Preserve alphanumeric, hyphens and underscores
 }
 
+function toServerDateKey(raw?: string): string | null {
+  if (!raw) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  const clean = trimmed
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  if (clean === 'hoy' || clean === 'today' || clean === 'hoje') {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+
+  const isoMatch = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[t\s].*)?$/i);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2].padStart(2, '0')}-${isoMatch[3].padStart(2, '0')}`;
+  }
+
+  const slashMatch = clean.match(/^(\d{1,4})\/(\d{1,2})\/(\d{1,4})$/);
+  if (slashMatch) {
+    if (slashMatch[1].length === 4) {
+      return `${slashMatch[1]}-${slashMatch[2].padStart(2, '0')}-${slashMatch[3].padStart(2, '0')}`;
+    }
+    const year = slashMatch[3].length === 2 ? `20${slashMatch[3]}` : slashMatch[3];
+    return `${year}-${slashMatch[2].padStart(2, '0')}-${slashMatch[1].padStart(2, '0')}`;
+  }
+
+  const months: Record<string, string> = {
+    enero: '01', ene: '01', january: '01', jan: '01', janeiro: '01',
+    febrero: '02', feb: '02', february: '02', fevereiro: '02', fev: '02',
+    marzo: '03', mar: '03', march: '03', marco: '03',
+    abril: '04', abr: '04', april: '04', apr: '04',
+    mayo: '05', may: '05', maio: '05', mai: '05',
+    junio: '06', jun: '06', june: '06', junho: '06',
+    julio: '07', jul: '07', july: '07', julho: '07',
+    agosto: '08', ago: '08', august: '08', aug: '08',
+    septiembre: '09', setiembre: '09', sept: '09', sep: '09', set: '09', september: '09', setembro: '09',
+    octubre: '10', oct: '10', october: '10', outubro: '10', out: '10',
+    noviembre: '11', nov: '11', november: '11', novembro: '11',
+    diciembre: '12', dic: '12', december: '12', dec: '12', dezembro: '12', dez: '12'
+  };
+
+  const textMatch = clean.match(/(\d{1,2})\s+(?:de\s+)?([a-z]+)\.?(?:\s*,?\s*(?:de\s+)?(\d{4}))?/i);
+  if (textMatch) {
+    const day = textMatch[1].padStart(2, '0');
+    const month = months[textMatch[2]];
+    const year = textMatch[3] || String(new Date().getFullYear());
+    if (month) return `${year}-${month}-${day}`;
+  }
+
+  const enTextMatch = clean.match(/([a-z]+)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{4}))?/i);
+  if (enTextMatch) {
+    const month = months[enTextMatch[1]];
+    const day = enTextMatch[2].padStart(2, '0');
+    const year = enTextMatch[3] || String(new Date().getFullYear());
+    if (month) return `${year}-${month}-${day}`;
+  }
+
+  return null;
+}
+
+function isServerAptConsumingQuota(apt: any): boolean {
+  if (!apt) return false;
+  const st = String(apt.status || '').toLowerCase().trim();
+  const lbl = String(apt.statusLabel || '').toUpperCase().trim();
+  return st !== 'cancelada' && st !== 'cancelled' && lbl !== 'CANCELADA' && lbl !== 'CANCELLED' && lbl !== 'ANULADA';
+}
+
+function getServerDailyQuotaAvailability(config: any, appointments: any[], targetDate?: string) {
+  const dateKey = toServerDateKey(targetDate);
+  const letters = ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
+  let dayLetter: string | null = null;
+  if (dateKey) {
+    const [y, m, d] = dateKey.split('-').map((n) => parseInt(n, 10));
+    const dt = new Date(y, m - 1, d);
+    if (!isNaN(dt.getTime())) dayLetter = letters[dt.getDay()];
+  }
+
+  const activeDays: string[] =
+    Array.isArray(config?.activeDays) && config.activeDays.length > 0
+      ? config.activeDays
+      : ['L', 'M', 'X', 'J', 'V', 'S'];
+
+  if (dayLetter && !activeDays.includes(dayLetter)) {
+    return { isWorkingDay: false, limit: 0, occupied: 0, remaining: 0, isFull: true };
+  }
+
+  let limit = Number(config?.dailyMaxAppointments);
+  if (!Number.isFinite(limit) || limit < 1) limit = 10;
+  limit = Math.floor(limit);
+
+  if (dayLetter && config?.dailyQuotaByDay && config.dailyQuotaByDay[dayLetter] !== undefined) {
+    const custom = Number(config.dailyQuotaByDay[dayLetter]);
+    if (Number.isFinite(custom) && custom >= 0) {
+      limit = Math.floor(custom);
+    }
+  }
+
+  if (limit <= 0) {
+    return { isWorkingDay: false, limit: 0, occupied: 0, remaining: 0, isFull: true };
+  }
+
+  let occupied = 0;
+  for (const a of appointments || []) {
+    if (!isServerAptConsumingQuota(a)) continue;
+    const aKey = toServerDateKey(a.date);
+    if (dateKey && aKey) {
+      if (aKey === dateKey) occupied++;
+    } else if (a.date && targetDate && String(a.date).trim() === String(targetDate).trim()) {
+      occupied++;
+    }
+  }
+
+  const remaining = Math.max(0, limit - occupied);
+  return { isWorkingDay: true, limit, occupied, remaining, isFull: remaining <= 0 };
+}
+
 function readDb(): Record<string, StoredBusiness> {
   let db: Record<string, StoredBusiness> = {};
   try {
@@ -447,23 +565,51 @@ app.post('/api/businesses/:idOrSlug/appointments', (req, res) => {
 
   const apts = business.appointments || [];
   const existingAptIdx = apts.findIndex((a: any) => a.id === enrichedAppointment.id);
+  const duplicateIdx = existingAptIdx >= 0
+    ? existingAptIdx
+    : apts.findIndex((a: any) =>
+        a.petName?.trim().toLowerCase() === enrichedAppointment.petName?.trim().toLowerCase() &&
+        a.tutorName?.trim().toLowerCase() === enrichedAppointment.tutorName?.trim().toLowerCase() &&
+        a.date === enrichedAppointment.date &&
+        (a.time || '') === (enrichedAppointment.time || '') &&
+        a.serviceName === enrichedAppointment.serviceName
+      );
+
+  // Enforce daily quota limit atomically when business works by daily quotas (without specific time)
+  const isDailyQuotaMode = business.config?.useSpecificTimeBooking === false;
+  if (isDailyQuotaMode && existingAptIdx < 0 && duplicateIdx < 0 && isServerAptConsumingQuota(enrichedAppointment)) {
+    const quota = getServerDailyQuotaAvailability(business.config, apts, enrichedAppointment.date);
+    if (!quota.isWorkingDay) {
+      res.status(409).json({
+        success: false,
+        code: 'CLOSED_DAY',
+        error: 'El negocio no atiende en la fecha seleccionada.',
+        limit: 0,
+        occupied: 0,
+        remaining: 0
+      });
+      return;
+    }
+    if (quota.isFull) {
+      res.status(409).json({
+        success: false,
+        code: 'DAILY_QUOTA_FULL',
+        error: 'Sin cupos disponibles para esta fecha.',
+        limit: quota.limit,
+        occupied: quota.occupied,
+        remaining: 0
+      });
+      return;
+    }
+  }
+
   if (existingAptIdx >= 0) {
     apts[existingAptIdx] = { ...apts[existingAptIdx], ...enrichedAppointment };
+  } else if (duplicateIdx >= 0) {
+    console.log(`[SERVER DUPLICATE PREVENTED] Appointment for ${enrichedAppointment.petName} on ${enrichedAppointment.date} already exists.`);
+    apts[duplicateIdx] = { ...apts[duplicateIdx], ...enrichedAppointment };
   } else {
-    // Robust duplicate prevention: check for same pet, tutor, date, time and service
-    const duplicateIdx = apts.findIndex((a: any) =>
-      a.petName?.trim().toLowerCase() === enrichedAppointment.petName?.trim().toLowerCase() &&
-      a.tutorName?.trim().toLowerCase() === enrichedAppointment.tutorName?.trim().toLowerCase() &&
-      a.date === enrichedAppointment.date &&
-      a.time === enrichedAppointment.time &&
-      a.serviceName === enrichedAppointment.serviceName
-    );
-    if (duplicateIdx >= 0) {
-      console.log(`[SERVER DUPLICATE PREVENTED] Appointment for ${enrichedAppointment.petName} on ${enrichedAppointment.date} at ${enrichedAppointment.time} already exists.`);
-      apts[duplicateIdx] = { ...apts[duplicateIdx], ...enrichedAppointment };
-    } else {
-      apts.unshift(enrichedAppointment);
-    }
+    apts.unshift(enrichedAppointment);
   }
   business.appointments = apts;
 
@@ -797,7 +943,7 @@ app.patch('/api/businesses/:idOrSlug/appointments/:appointmentId', (req, res) =>
         groomer: apts[idx].groomer || 'Personal de turno',
         paymentStatus: apts[idx].paymentStatus || 'cobrado',
         date: saleDate,
-        time: apts[idx].time || 'En servicio',
+        time: apts[idx].time || 'Por orden de llegada',
         createdAt: nowIso,
         serviceStartedAt: patchData.serviceStartedAt || nowIso,
         status: 'en_salon'

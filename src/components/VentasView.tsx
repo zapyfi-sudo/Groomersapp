@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { SaleRecord, SalonConfig, Appointment } from '../types';
 import { parseSpanishOrIsoDate } from '../utils/storage';
 import { formatPrice } from '../utils/priceUtils';
+import { isArrivalOrderAppointment } from '../utils/scheduleUtils';
 import { useTranslation } from '../utils/i18n/I18nContext';
 import { formatTemplate, getLocaleForLanguage } from '../utils/i18n/helpers';
 
@@ -257,7 +258,7 @@ export const VentasView: React.FC<VentasViewProps> = ({
           groomer: apt.groomer || 'Personal de turno',
           paymentStatus: apt.paymentStatus || (apt.status === 'completado' ? 'cobrado' : 'en_proceso'),
           date: apt.date || dateIso.split('T')[0],
-          time: apt.time || 'En servicio',
+          time: apt.time || (isArrivalOrderAppointment(apt) ? t.inSalonView.arrivalOrderValue : 'En servicio'),
           createdAt: apt.createdAt || dateIso,
           serviceStartedAt: apt.serviceStartedAt || dateIso,
           status: apt.status as any

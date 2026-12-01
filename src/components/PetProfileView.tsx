@@ -8,6 +8,7 @@ import { formatDateSpanish, parseSpanishOrIsoDate } from '../utils/storage';
 import { downloadPetReportPdf, cleanPetDisplayName, formatDeliveryDate } from '../utils/pdfGenerator';
 import { formatPrice } from '../utils/priceUtils';
 import { PriceInput } from './PriceInput';
+import { formatAppointmentTimeLabel } from '../utils/scheduleUtils';
 import { useTranslation } from '../utils/i18n/I18nContext';
 import {
   formatTemplate,
@@ -893,7 +894,7 @@ export const PetProfileView: React.FC<PetProfileViewProps> = ({
                 <div>
                   <span className="font-bold block">{pt.scheduledAptBannerTitle}</span>
                   <span>
-                    {scheduledAppointment.serviceName} ({scheduledAppointment.date ? formatDisplayDate(scheduledAppointment.date, lang) || scheduledAppointment.date : ct.today} - {scheduledAppointment.time})
+                    {scheduledAppointment.serviceName} ({scheduledAppointment.date ? formatDisplayDate(scheduledAppointment.date, lang) || scheduledAppointment.date : ct.today} - {formatAppointmentTimeLabel(scheduledAppointment, lang)})
                   </span>
                 </div>
               </div>
