@@ -4,7 +4,8 @@ import {
   fetchBusinessProfileWithStatus,
   createPublicAppointmentWithResult,
   subscribeToBusinessReviews,
-  subscribeToBusinessAppointments
+  subscribeToBusinessAppointments,
+  subscribeToBusinessConfig
 } from '../utils/api';
 import { formatDateSpanish, compressImage } from '../utils/storage';
 import { normalizePhoneForWhatsApp } from '../utils/phoneUtils';
@@ -304,6 +305,9 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
                 generalCloseTime: localStrictlyNewer
                   ? (prevData.config.generalCloseTime ?? result.config.generalCloseTime)
                   : (result.config.generalCloseTime ?? prevData.config.generalCloseTime),
+                activeDays: localStrictlyNewer
+                  ? (prevData.config.activeDays ?? result.config.activeDays)
+                  : (result.config.activeDays ?? prevData.config.activeDays),
                 services: mergedServices,
                 reviews: mergedReviews,
                 updatedAt: localStrictlyNewer
@@ -404,10 +408,45 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     };
   }, [businessIdOrSlug, isPreviewMode]);
 
-  // Real-time synchronization of reviews & appointments from Cloud Firestore
+  // Real-time synchronization of business config, reviews & appointments from Cloud Firestore
   useEffect(() => {
     if (!businessData?.businessId) return;
     const targetBizId = businessData.businessId;
+    const unsubConfig = subscribeToBusinessConfig(targetBizId, (incomingConfig, incomingUpdatedAt) => {
+      if (!incomingConfig) return;
+      setBusinessData((prev) => {
+        if (!prev || !prev.config || prev.businessId !== targetBizId) return prev;
+        const prevMs = parseTimestampMs(prev.config.updatedAt);
+        const nextMs = parseTimestampMs(incomingUpdatedAt || incomingConfig.updatedAt);
+        if (prevMs > 0 && nextMs > 0 && prevMs > nextMs) {
+          return prev;
+        }
+        const mergedReviews = normalizeAndMergeReviews(
+          targetBizId,
+          prev.config.reviews,
+          incomingConfig.reviews
+        );
+        const activeServices = (
+          Array.isArray(incomingConfig.services) && incomingConfig.services.length > 0
+            ? incomingConfig.services
+            : prev.services
+        ).filter((s) => s && s.id && s.active !== false);
+
+        return {
+          ...prev,
+          services: activeServices,
+          config: {
+            ...prev.config,
+            ...incomingConfig,
+            id: targetBizId,
+            services: activeServices,
+            reviews: mergedReviews,
+            updatedAt: incomingUpdatedAt || incomingConfig.updatedAt || prev.config.updatedAt
+          }
+        };
+      });
+    });
+
     const unsubReviews = subscribeToBusinessReviews(targetBizId, (incomingReviews) => {
       if (!incomingReviews) return;
       setBusinessData((prev) => {
@@ -439,6 +478,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     });
 
     return () => {
+      unsubConfig();
       unsubReviews();
       unsubAppointments();
     };
@@ -572,17 +612,35 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     return dates;
   }, [today, activeDayLetters, pageLang, config, businessData?.appointments]);
 
-  // Set default date when dates are available
+  // Set default date when dates are available, and clear/re-select invalid dates in daily-quota mode
   useEffect(() => {
-    if (!selectedDate && availableDates.length > 0) {
+    if (availableDates.length === 0) return;
+    if (!selectedDate) {
       const firstValid = !isSpecificTimeMode
         ? availableDates.find((d) => d.isWorkingDay && !d.quota.isFull) || availableDates.find((d) => d.isWorkingDay)
         : availableDates.find((d) => d.isWorkingDay);
       if (firstValid) {
         setSelectedDate(firstValid.formatted);
       }
+      return;
     }
-  }, [availableDates, selectedDate, isSpecificTimeMode]);
+    if (!isSpecificTimeMode && !createdAppointment) {
+      const currentEntry = availableDates.find((d) => d.formatted === selectedDate);
+      if (currentEntry && (!currentEntry.isWorkingDay || currentEntry.quota.isFull)) {
+        const nextValid = availableDates.find((d) => d.isWorkingDay && !d.quota.isFull);
+        if (nextValid && nextValid.formatted !== selectedDate) {
+          setSelectedDate(nextValid.formatted);
+        }
+      }
+    }
+  }, [availableDates, selectedDate, isSpecificTimeMode, createdAppointment]);
+
+  // Clear selectedTime whenever business operates in daily-quota / arrival-order mode
+  useEffect(() => {
+    if (!isSpecificTimeMode && selectedTime) {
+      setSelectedTime('');
+    }
+  }, [isSpecificTimeMode, selectedTime]);
 
   const selectedDateQuota = useMemo(() => {
     if (!selectedDate || !config) return null;
@@ -1402,7 +1460,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
                     <p className="text-[11px] font-bold text-[#4b0878] flex items-center gap-1 pt-0.5">
                       <span className="material-symbols-outlined text-xs">schedule</span>
                       <span>
-                        {bt.generalHoursInfo}: {configuredGeneralHours}
+                        {bt.generalHoursInfo.replace(/:+$/, '')}: {configuredGeneralHours}
                       </span>
                     </p>
                   )}

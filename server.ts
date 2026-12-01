@@ -313,7 +313,8 @@ slug received: ${idOrSlug}
 normalized slug: ${normalized}
 business lookup: searching across ${Object.keys(db).length} businesses
 business found: ${business ? 'YES (' + (business.config?.name || business.businessId) + ')' : 'NO'}
-businessId: ${business ? business.businessId : 'null'}`);
+businessId: ${business ? business.businessId : 'null'}
+useSpecificTimeBooking: ${business ? String(business.config?.useSpecificTimeBooking !== false) : 'null'}`);
 
   if (!business) {
     res.status(404).json({
@@ -396,6 +397,7 @@ app.post('/api/businesses', (req, res) => {
     logoUrl: config.logoUrl !== undefined ? config.logoUrl : (existing.config?.logoUrl || ''),
     currency: config.currency || existing.config?.currency || 'USD',
     services: config.services !== undefined ? config.services : (existing.config?.services || []),
+    dailyQuotaByDay: config.dailyQuotaByDay !== undefined ? config.dailyQuotaByDay : (existing.config?.dailyQuotaByDay || {}),
     reviews: mergedReviews,
     updatedAt: resolvedUpdatedAt
   };

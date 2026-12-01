@@ -8,6 +8,7 @@ import {
   updateAppointmentInFirestore,
   subscribeToBusinessAppointments,
   subscribeToBusinessPets,
+  subscribeToBusinessConfig,
   addReviewToFirestore,
   subscribeToBusinessReviews,
   updateReviewRequestStateInFirestore,
@@ -28,6 +29,7 @@ import { AppLanguage, getLocaleForLanguage, getTranslations, resolveAppLanguage 
 export {
   subscribeToBusinessAppointments,
   subscribeToBusinessPets,
+  subscribeToBusinessConfig,
   subscribeToBusinessReviews,
   updateReviewRequestStateInFirestore,
   subscribeToBusinessSales,
@@ -433,7 +435,24 @@ export async function syncBusinessToServer(
   };
 
   // Deduplicate concurrent identical sync calls (e.g. AjustesView + App.tsx onUpdateConfig)
-  const dedupKey = `${targetId}|${syncTimestamp}|${configToSync.country || ''}|${configToSync.city || ''}|${configToSync.address || ''}|${cleanSlug}|${cleanReviewSlug}|${configToSync.language || ''}`;
+  const dedupKey = [
+    targetId,
+    syncTimestamp,
+    configToSync.country || '',
+    configToSync.city || '',
+    configToSync.address || '',
+    cleanSlug,
+    cleanReviewSlug,
+    configToSync.language || '',
+    String(configToSync.useSpecificTimeBooking !== false),
+    String(configToSync.dailyMaxAppointments ?? ''),
+    JSON.stringify(configToSync.dailyQuotaByDay || {}),
+    String(Boolean(configToSync.showGeneralHoursInDailyMode)),
+    configToSync.generalOpenTime || '',
+    configToSync.generalCloseTime || '',
+    (configToSync.activeDays || []).join(','),
+    String((configToSync.services || []).length)
+  ].join('|');
   const existingFlight = inFlightSyncs.get(dedupKey);
   if (existingFlight) {
     return existingFlight;

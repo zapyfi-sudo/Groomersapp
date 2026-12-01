@@ -267,6 +267,32 @@ export function reconcileBusinessSources(
     country: newer.config.country !== undefined ? newer.config.country : older.config.country,
     city: newer.config.city !== undefined ? newer.config.city : older.config.city,
     address: newer.config.address !== undefined ? newer.config.address : older.config.address,
+    useSpecificTimeBooking:
+      newer.config.useSpecificTimeBooking !== undefined
+        ? newer.config.useSpecificTimeBooking
+        : older.config.useSpecificTimeBooking,
+    dailyMaxAppointments:
+      newer.config.dailyMaxAppointments !== undefined
+        ? newer.config.dailyMaxAppointments
+        : older.config.dailyMaxAppointments,
+    dailyQuotaByDay:
+      newer.config.dailyQuotaByDay !== undefined
+        ? newer.config.dailyQuotaByDay
+        : older.config.dailyQuotaByDay,
+    showGeneralHoursInDailyMode:
+      newer.config.showGeneralHoursInDailyMode !== undefined
+        ? newer.config.showGeneralHoursInDailyMode
+        : older.config.showGeneralHoursInDailyMode,
+    generalOpenTime:
+      newer.config.generalOpenTime !== undefined
+        ? newer.config.generalOpenTime
+        : older.config.generalOpenTime,
+    generalCloseTime:
+      newer.config.generalCloseTime !== undefined
+        ? newer.config.generalCloseTime
+        : older.config.generalCloseTime,
+    activeDays:
+      newer.config.activeDays !== undefined ? newer.config.activeDays : older.config.activeDays,
     services: resolvedServices,
     reviews: mergedReviews,
     updatedAt: newer.config.updatedAt || newer.updatedAt || older.config.updatedAt || older.updatedAt

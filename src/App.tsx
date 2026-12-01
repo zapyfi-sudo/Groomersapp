@@ -412,6 +412,27 @@ export default function App() {
                   reviewSlug: localStrictlyNewer
                     ? (prev.reviewSlug || profile.config.reviewSlug)
                     : (profile.config.reviewSlug || prev.reviewSlug),
+                  useSpecificTimeBooking: localStrictlyNewer
+                    ? (prev.useSpecificTimeBooking !== undefined ? prev.useSpecificTimeBooking : profile.config.useSpecificTimeBooking)
+                    : (profile.config.useSpecificTimeBooking !== undefined ? profile.config.useSpecificTimeBooking : prev.useSpecificTimeBooking),
+                  dailyMaxAppointments: localStrictlyNewer
+                    ? (prev.dailyMaxAppointments ?? profile.config.dailyMaxAppointments)
+                    : (profile.config.dailyMaxAppointments ?? prev.dailyMaxAppointments),
+                  dailyQuotaByDay: localStrictlyNewer
+                    ? (prev.dailyQuotaByDay ?? profile.config.dailyQuotaByDay)
+                    : (profile.config.dailyQuotaByDay ?? prev.dailyQuotaByDay),
+                  showGeneralHoursInDailyMode: localStrictlyNewer
+                    ? (prev.showGeneralHoursInDailyMode ?? profile.config.showGeneralHoursInDailyMode)
+                    : (profile.config.showGeneralHoursInDailyMode ?? prev.showGeneralHoursInDailyMode),
+                  generalOpenTime: localStrictlyNewer
+                    ? (prev.generalOpenTime !== undefined ? prev.generalOpenTime : profile.config.generalOpenTime)
+                    : (profile.config.generalOpenTime !== undefined ? profile.config.generalOpenTime : prev.generalOpenTime),
+                  generalCloseTime: localStrictlyNewer
+                    ? (prev.generalCloseTime !== undefined ? prev.generalCloseTime : profile.config.generalCloseTime)
+                    : (profile.config.generalCloseTime !== undefined ? profile.config.generalCloseTime : prev.generalCloseTime),
+                  activeDays: localStrictlyNewer
+                    ? (prev.activeDays ?? profile.config.activeDays)
+                    : (profile.config.activeDays ?? prev.activeDays),
                   services: mergedServices,
                   reviews: mergedReviews,
                   updatedAt: localStrictlyNewer
@@ -761,7 +782,7 @@ export default function App() {
   }, [bookedRetentions]);
 
   // Immediate language switcher that persists locally AND syncs to the active business config
-  const handleUpdateLanguage = (newLang: AppLanguage) => {
+  const handleUpdateLanguage = (newLang: AppLanguage, options?: { skipRemoteSync?: boolean }) => {
     const resolved = resolveAppLanguage(newLang);
     setCurrentLanguage(resolved);
     saveLanguage(resolved);
@@ -769,22 +790,33 @@ export default function App() {
 
     if (activeAccount) {
       const latestConfig = salonConfigRef.current;
+      if (latestConfig.language === resolved && options?.skipRemoteSync) {
+        return;
+      }
+      if (latestConfig.language === resolved && resolved === currentLanguage) {
+        return;
+      }
       const updatedConfig: SalonConfig = {
         ...latestConfig,
         language: resolved,
-        updatedAt: new Date().toISOString()
+        updatedAt: options?.skipRemoteSync && latestConfig.updatedAt
+          ? latestConfig.updatedAt
+          : new Date().toISOString()
       };
+      salonConfigRef.current = updatedConfig;
       setSalonConfig(updatedConfig);
       persistActiveConfig(updatedConfig).catch(() => {});
-      const currentBizId = activeAccount.businessId || updatedConfig.id || 'biz_main';
-      syncBusinessToServer(
-        currentBizId,
-        updatedConfig,
-        pets,
-        appointments,
-        bookedRetentions,
-        sales
-      ).catch(() => {});
+      if (!options?.skipRemoteSync) {
+        const currentBizId = activeAccount.businessId || updatedConfig.id || 'biz_main';
+        syncBusinessToServer(
+          currentBizId,
+          updatedConfig,
+          pets,
+          appointments,
+          bookedRetentions,
+          sales
+        ).catch(() => {});
+      }
     }
   };
 
@@ -896,6 +928,27 @@ export default function App() {
             reviewSlug: localStrictlyNewer
               ? (prev.reviewSlug || profile.config.reviewSlug)
               : (profile.config.reviewSlug || prev.reviewSlug),
+            useSpecificTimeBooking: localStrictlyNewer
+              ? (prev.useSpecificTimeBooking !== undefined ? prev.useSpecificTimeBooking : profile.config.useSpecificTimeBooking)
+              : (profile.config.useSpecificTimeBooking !== undefined ? profile.config.useSpecificTimeBooking : prev.useSpecificTimeBooking),
+            dailyMaxAppointments: localStrictlyNewer
+              ? (prev.dailyMaxAppointments ?? profile.config.dailyMaxAppointments)
+              : (profile.config.dailyMaxAppointments ?? prev.dailyMaxAppointments),
+            dailyQuotaByDay: localStrictlyNewer
+              ? (prev.dailyQuotaByDay ?? profile.config.dailyQuotaByDay)
+              : (profile.config.dailyQuotaByDay ?? prev.dailyQuotaByDay),
+            showGeneralHoursInDailyMode: localStrictlyNewer
+              ? (prev.showGeneralHoursInDailyMode ?? profile.config.showGeneralHoursInDailyMode)
+              : (profile.config.showGeneralHoursInDailyMode ?? prev.showGeneralHoursInDailyMode),
+            generalOpenTime: localStrictlyNewer
+              ? (prev.generalOpenTime !== undefined ? prev.generalOpenTime : profile.config.generalOpenTime)
+              : (profile.config.generalOpenTime !== undefined ? profile.config.generalOpenTime : prev.generalOpenTime),
+            generalCloseTime: localStrictlyNewer
+              ? (prev.generalCloseTime !== undefined ? prev.generalCloseTime : profile.config.generalCloseTime)
+              : (profile.config.generalCloseTime !== undefined ? profile.config.generalCloseTime : prev.generalCloseTime),
+            activeDays: localStrictlyNewer
+              ? (prev.activeDays ?? profile.config.activeDays)
+              : (profile.config.activeDays ?? prev.activeDays),
             reviews: mergedReviews,
             updatedAt: localStrictlyNewer
               ? prev.updatedAt
@@ -1689,13 +1742,16 @@ export default function App() {
               <AjustesView
                 config={salonConfig}
                 sales={sales}
-                onUpdateConfig={(updated) => {
+                onUpdateConfig={(updated, options) => {
                   const enriched: SalonConfig = {
                     ...updated,
                     email: updated.email || activeAccount?.email || salonConfig.email
                   };
+                  salonConfigRef.current = enriched;
                   setSalonConfig(enriched);
-                  syncBusinessToServer(enriched.id || 'biz_main', enriched, pets, appointments, bookedRetentions, sales);
+                  if (!options?.skipRemoteSync) {
+                    syncBusinessToServer(enriched.id || 'biz_main', enriched, pets, appointments, bookedRetentions, sales);
+                  }
                 }}
                 onPreviewClientFlow={() => {
                   setPreviewBookingId(salonConfig.id || salonConfig.bookingSlug || 'biz_main');

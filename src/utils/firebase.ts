@@ -17,6 +17,7 @@ import {
   doc,
   getDoc,
   setDoc,
+  updateDoc,
   deleteDoc,
   collection,
   query,
@@ -759,48 +760,55 @@ export async function saveBusinessToFirestore(
 
   const executeSave = async (): Promise<boolean> => {
     try {
-      // 1. Persist services and medications to subcollections FIRST to guarantee individual document persistence
+      // 1. Prepare main business document FIRST (guard against 1MB Firestore document limit caused by duplicated arrays/base64 images)
+      const bizRef = doc(db, 'businesses', cleanId);
+      let payloadToSave = cleanFirestoreData(businessData);
       try {
-        const batch = writeBatch(db);
-        const activeServiceIds = new Set(sanitizedServices.map((s) => s.id));
-
-        // Fetch existing subcollection services to delete any removed ones
-        try {
-          const existingSubSnap = await getDocs(collection(db, 'businesses', cleanId, 'services'));
-          existingSubSnap.forEach((docSnap) => {
-            if (!activeServiceIds.has(docSnap.id)) {
-              batch.delete(docSnap.ref);
+        const estimatedBytes = JSON.stringify(payloadToSave).length;
+        if (estimatedBytes > 720000) {
+          // Strip inline data: URLs from root doc services/meds (full images remain in subcollections)
+          const compactServices = sanitizedServices.map((s) => ({
+            ...s,
+            imageUrl: s.imageUrl && s.imageUrl.startsWith('data:') ? undefined : s.imageUrl,
+            galleryUrls: Array.isArray(s.galleryUrls)
+              ? s.galleryUrls.filter((u) => u && !u.startsWith('data:'))
+              : undefined
+          }));
+          const compactPayload: any = {
+            ...payloadToSave,
+            services: [],
+            medicationProducts: [],
+            config: {
+              ...payloadToSave.config,
+              services: cleanFirestoreData(compactServices),
+              reviews: (payloadToSave.config?.reviews || []).slice(0, 20)
             }
-          });
-        } catch {}
-
-        for (const svc of sanitizedServices) {
-          if (svc.id) {
-            const svcRef = doc(db, 'businesses', cleanId, 'services', svc.id);
-            batch.set(svcRef, cleanFirestoreData(svc), { merge: true });
+          };
+          payloadToSave = cleanFirestoreData(compactPayload);
+          if (JSON.stringify(payloadToSave).length > 880000 && payloadToSave.config?.logoUrl?.startsWith('data:')) {
+            payloadToSave.config.logoUrl = '';
           }
         }
-        for (const med of sanitizedMedications) {
-          if (med.id) {
-            const medRef = doc(db, 'businesses', cleanId, 'medications', med.id);
-            batch.set(medRef, cleanFirestoreData(med), { merge: true });
-          }
-        }
-        await batch.commit();
-      } catch (subErr) {
-        console.warn('[FIRESTORE SUBCOLLECTIONS WARN]', subErr);
-      }
+      } catch {}
 
-      // 2. Save slug mapping documents for O(1) public URL resolution (booking & custom review link)
+      // Build slug writes so root business doc + slug mappings execute immediately without waiting on service batches
       const slugEntries: Array<{ slug: string; type: string }> = [];
       if (cleanSlug) slugEntries.push({ slug: cleanSlug, type: 'booking' });
       if (cleanReviewSlug && cleanReviewSlug !== cleanSlug) {
         slugEntries.push({ slug: cleanReviewSlug, type: 'review' });
       }
-      for (const entry of slugEntries) {
-        try {
+
+      const rootWritePromise = setDoc(bizRef, payloadToSave, { merge: true }).then(async () => {
+        // Ensure cleared per-day quotas replace prior keys cleanly instead of deep-merging stale keys
+        if (!cleanConfig.dailyQuotaByDay || Object.keys(cleanConfig.dailyQuotaByDay).length === 0) {
+          await updateDoc(bizRef, { 'config.dailyQuotaByDay': {} }).catch(() => {});
+        }
+      });
+
+      const slugWritesPromise = Promise.allSettled(
+        slugEntries.map((entry) => {
           const slugRef = doc(db, 'slugs', entry.slug);
-          await setDoc(
+          return setDoc(
             slugRef,
             {
               slug: entry.slug,
@@ -811,32 +819,52 @@ export async function saveBusinessToFirestore(
             },
             { merge: true }
           );
-        } catch (slugErr) {
-          console.warn('[FIRESTORE SLUG MAPPING WARN]', slugErr);
-        }
-      }
+        })
+      );
 
-      // 3. Save main business document (guard against 1MB Firestore document limit caused by duplicated arrays/images)
-      const bizRef = doc(db, 'businesses', cleanId);
-      let payloadToSave = cleanFirestoreData(businessData);
-      try {
-        const estimatedBytes = JSON.stringify(payloadToSave).length;
-        if (estimatedBytes > 820000) {
-          const compactPayload: any = {
-            ...payloadToSave,
-            services: [],
-            medicationProducts: [],
-            config: {
-              ...payloadToSave.config,
-              reviews: (payloadToSave.config?.reviews || []).slice(0, 20)
+      // Persist services & medications subcollections concurrently without blocking root config & mode flags
+      const subcollectionPromise = (async () => {
+        try {
+          const batch = writeBatch(db);
+          const activeServiceIds = new Set(sanitizedServices.map((s) => s.id));
+
+          try {
+            const existingSubSnap = await getDocs(collection(db, 'businesses', cleanId, 'services'));
+            existingSubSnap.forEach((docSnap) => {
+              if (!activeServiceIds.has(docSnap.id)) {
+                batch.delete(docSnap.ref);
+              }
+            });
+          } catch {}
+
+          for (const svc of sanitizedServices) {
+            if (svc.id) {
+              const svcRef = doc(db, 'businesses', cleanId, 'services', svc.id);
+              batch.set(svcRef, cleanFirestoreData(svc), { merge: true });
             }
-          };
-          payloadToSave = compactPayload;
+          }
+          for (const med of sanitizedMedications) {
+            if (med.id) {
+              const medRef = doc(db, 'businesses', cleanId, 'medications', med.id);
+              batch.set(medRef, cleanFirestoreData(med), { merge: true });
+            }
+          }
+          await batch.commit();
+        } catch (subErr) {
+          console.warn('[FIRESTORE SUBCOLLECTIONS WARN]', subErr);
         }
-      } catch {}
-      await setDoc(bizRef, payloadToSave, { merge: true });
+      })();
 
-      console.log(`[FIRESTORE SUCCESS] Business "${cleanConfig.name}" (${cleanId}) saved with ${sanitizedServices.length} services and slug "${cleanSlug}".`);
+      await Promise.all([rootWritePromise, slugWritesPromise]);
+      // Allow subcollection batch up to 2s extra if still running, without failing the root save
+      await Promise.race([
+        subcollectionPromise,
+        new Promise<void>((resolve) => setTimeout(resolve, 2000))
+      ]);
+
+      console.log(
+        `[FIRESTORE SUCCESS] Business "${cleanConfig.name}" (${cleanId}) saved (useSpecificTimeBooking=${cleanConfig.useSpecificTimeBooking !== false}) with ${sanitizedServices.length} services and slug "${cleanSlug}".`
+      );
       return true;
     } catch (err: any) {
       if (
@@ -852,12 +880,12 @@ export async function saveBusinessToFirestore(
     }
   };
 
-  // 4.5-second timeout race to prevent UI freeze under unstable networks
+  // 9-second timeout race to prevent UI freeze under unstable networks
   const timeoutPromise = new Promise<boolean>((resolve) => {
     setTimeout(() => {
-      console.warn('[FIRESTORE SAVE TIMEOUT] Remote Firestore save exceeded 4500ms');
+      console.warn('[FIRESTORE SAVE TIMEOUT] Remote Firestore save exceeded 9000ms');
       resolve(false);
-    }, 4500);
+    }, 9000);
   });
 
   return Promise.race([executeSave(), timeoutPromise]);
@@ -1608,6 +1636,49 @@ export function subscribeToBusinessPets(
     );
   } catch (err) {
     console.warn('[FIRESTORE SUBSCRIBE PETS ERROR]', err);
+    return () => {};
+  }
+}
+
+/**
+ * Real-time listener for business config updates (booking mode, daily quotas, general hours, location, services).
+ */
+export function subscribeToBusinessConfig(
+  businessId: string,
+  onUpdate: (config: SalonConfig, updatedAt?: string) => void
+): () => void {
+  if (!businessId) return () => {};
+  const path = `businesses/${businessId}`;
+  try {
+    const bizRef = doc(db, 'businesses', businessId);
+    return onSnapshot(
+      bizRef,
+      (snapshot) => {
+        if (!snapshot.exists()) return;
+        const data = snapshot.data() as FirestoreBusinessData;
+        if (!data?.config) return;
+        const resolvedId = data.businessId || data.config.id || businessId;
+        const resolvedUpdatedAt = data.config.updatedAt || data.updatedAt;
+        onUpdate(
+          {
+            ...data.config,
+            id: resolvedId,
+            currency: data.config.currency || data.currency || 'USD',
+            updatedAt: resolvedUpdatedAt
+          },
+          resolvedUpdatedAt
+        );
+      },
+      (err) => {
+        const quotaKind = classifyQuotaError(err);
+        if (quotaKind === 'read' || quotaKind === 'unknown') {
+          markReadQuotaExhausted();
+        }
+        logFirestoreError(err, OperationType.GET, path);
+      }
+    );
+  } catch (err) {
+    console.warn('[FIRESTORE SUBSCRIBE CONFIG ERROR]', err);
     return () => {};
   }
 }

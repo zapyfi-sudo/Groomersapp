@@ -33,7 +33,7 @@ import { getDayLetters, formatTemplate } from '../utils/i18n/helpers';
 
 interface AjustesViewProps {
   config: SalonConfig;
-  onUpdateConfig: (updated: SalonConfig) => void;
+  onUpdateConfig: (updated: SalonConfig, options?: { skipRemoteSync?: boolean }) => void;
   onPreviewClientFlow: () => void;
   onPreviewReviewFlow?: () => void;
   appointments?: Appointment[];
@@ -42,7 +42,7 @@ interface AjustesViewProps {
   onAddNewReview?: (review: ClientReview) => void;
   onRefreshReviews?: () => Promise<void> | void;
   currentLanguage?: AppLanguage;
-  onUpdateLanguage?: (lang: AppLanguage) => void;
+  onUpdateLanguage?: (lang: AppLanguage, options?: { skipRemoteSync?: boolean }) => void;
   activeAccount?: UserAccount | null;
   onOpenAccountModal?: () => void;
 }
@@ -111,6 +111,11 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     city?: string;
     address?: string;
     name?: string;
+    useSpecificTimeBooking?: boolean;
+    dailyMaxAppointments?: number;
+    showGeneralHoursInDailyMode?: boolean;
+    generalOpenTime?: string;
+    generalCloseTime?: string;
   } | null>(
     config
       ? {
@@ -119,7 +124,12 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
           country: config.country,
           city: config.city,
           address: config.address,
-          name: config.name
+          name: config.name,
+          useSpecificTimeBooking: config.useSpecificTimeBooking,
+          dailyMaxAppointments: config.dailyMaxAppointments,
+          showGeneralHoursInDailyMode: config.showGeneralHoursInDailyMode,
+          generalOpenTime: config.generalOpenTime,
+          generalCloseTime: config.generalCloseTime
         }
       : null
   );
@@ -134,7 +144,12 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       prevSnap.country !== config.country ||
       prevSnap.city !== config.city ||
       prevSnap.address !== config.address ||
-      prevSnap.name !== config.name;
+      prevSnap.name !== config.name ||
+      prevSnap.useSpecificTimeBooking !== config.useSpecificTimeBooking ||
+      prevSnap.dailyMaxAppointments !== config.dailyMaxAppointments ||
+      prevSnap.showGeneralHoursInDailyMode !== config.showGeneralHoursInDailyMode ||
+      prevSnap.generalOpenTime !== config.generalOpenTime ||
+      prevSnap.generalCloseTime !== config.generalCloseTime;
 
     if (isAccountSwitch) {
       setBusinessName(config.name || '');
@@ -224,7 +239,12 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       country: config.country,
       city: config.city,
       address: config.address,
-      name: config.name
+      name: config.name,
+      useSpecificTimeBooking: config.useSpecificTimeBooking,
+      dailyMaxAppointments: config.dailyMaxAppointments,
+      showGeneralHoursInDailyMode: config.showGeneralHoursInDailyMode,
+      generalOpenTime: config.generalOpenTime,
+      generalCloseTime: config.generalCloseTime
     };
   }, [config]);
 
@@ -448,12 +468,19 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
           address: address.trim(),
           services: servicesList,
           medicationProducts: medicationProducts,
+          activeDays,
+          useSpecificTimeBooking,
+          dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
+          dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
+          showGeneralHoursInDailyMode,
+          generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
+          generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
           updatedAt: new Date().toISOString()
         };
 
         // 1. Persist locally to IndexedDB & sync mirror
         await persistActiveConfig(updatedConfig);
-        onUpdateConfig(updatedConfig);
+        onUpdateConfig(updatedConfig, { skipRemoteSync: true });
 
         // Upload to Firebase Cloud Storage in background
         uploadImageToStorage(
@@ -467,7 +494,7 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
               logoUrl: storageUrl
             };
             persistActiveConfig(cloudConfig);
-            onUpdateConfig(cloudConfig);
+            onUpdateConfig(cloudConfig, { skipRemoteSync: true });
             syncBusinessToServer(persistentBizId, cloudConfig, undefined, appointments).catch(() => {});
           }
         }).catch(() => {});
@@ -587,11 +614,18 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         language: selectedLanguage,
         services: servicesList,
         medicationProducts: medicationProducts,
+        activeDays,
+        useSpecificTimeBooking,
+        dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
+        dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
+        showGeneralHoursInDailyMode,
+        generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
+        generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
         updatedAt: new Date().toISOString()
       };
 
       await persistActiveConfig(updatedConfig);
-      onUpdateConfig(updatedConfig);
+      onUpdateConfig(updatedConfig, { skipRemoteSync: true });
       setReviewSlug(targetReviewSlug);
 
       if (typeof window !== 'undefined') {
@@ -833,12 +867,19 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         language: selectedLanguage,
         services: servicesList,
         medicationProducts: medicationProducts,
+        activeDays,
+        useSpecificTimeBooking,
+        dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
+        dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
+        showGeneralHoursInDailyMode,
+        generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
+        generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
         updatedAt: new Date().toISOString()
       };
 
       // 2. Persist locally first so UI is immediately responsive and active link reflects the new slug
       await persistActiveConfig(updatedConfig);
-      onUpdateConfig(updatedConfig);
+      onUpdateConfig(updatedConfig, { skipRemoteSync: true });
       setCustomSlug(targetSlug);
 
       // Cache locally for public booking page instant resolution
@@ -909,12 +950,19 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       currency: selectedCurrency,
       services: updatedServices,
       medicationProducts: medicationProducts,
+      activeDays,
+      useSpecificTimeBooking,
+      dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
+      dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
+      showGeneralHoursInDailyMode,
+      generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
+      generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
       updatedAt: new Date().toISOString()
     };
 
     // 1. Immediately persist locally (IndexedDB + local sync mirror)
     persistActiveConfig(updatedConfig);
-    onUpdateConfig(updatedConfig);
+    onUpdateConfig(updatedConfig, { skipRemoteSync: true });
 
     // 2. Cache locally for public booking page instant resolution
     if (typeof window !== 'undefined') {
@@ -1081,13 +1129,16 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         console.warn('[SAVE NOTICE] Server/cloud sync returned false, but local database persistence succeeded.');
       }
 
-      onUpdateConfig(updatedConfig);
+      onUpdateConfig(updatedConfig, { skipRemoteSync: true });
       setCustomSlug(safeSlug);
       setReviewSlug(safeReviewSlug);
 
-      setLanguage(selectedLanguage);
       if (selectedLanguage !== currentLanguage) {
-        onUpdateLanguage?.(selectedLanguage);
+        if (onUpdateLanguage) {
+          onUpdateLanguage(selectedLanguage, { skipRemoteSync: true });
+        } else {
+          setLanguage(selectedLanguage);
+        }
       }
 
       setSavedToast(st.changesSavedSuccess);

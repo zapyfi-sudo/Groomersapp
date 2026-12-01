@@ -788,15 +788,25 @@ export async function getPublicBusinessProfile(businessIdOrSlug: string): Promis
         simultaneousCapacity: matched.config.simultaneousCapacity || 2,
         morningOpen: matched.config.morningOpen,
         morningClose: matched.config.morningClose,
+        lunchStart: matched.config.lunchStart,
+        lunchEnd: matched.config.lunchEnd,
         afternoonOpen: matched.config.afternoonOpen,
         afternoonClose: matched.config.afternoonClose,
         hasDoubleShift: matched.config.hasDoubleShift,
+        appointmentIntervalMinutes: matched.config.appointmentIntervalMinutes,
+        useSpecificTimeBooking: matched.config.useSpecificTimeBooking,
+        dailyMaxAppointments: matched.config.dailyMaxAppointments,
+        dailyQuotaByDay: matched.config.dailyQuotaByDay,
+        showGeneralHoursInDailyMode: matched.config.showGeneralHoursInDailyMode,
+        generalOpenTime: matched.config.generalOpenTime,
+        generalCloseTime: matched.config.generalCloseTime,
         bookingSlug: matched.config.bookingSlug,
         reviewSlug: matched.config.reviewSlug,
         activeDays: matched.config.activeDays,
         services: (matched.config.services || []).filter((s: SalonService) => s.active !== false),
         reviews: matched.config.reviews || [],
-        medicationFee: matched.config.medicationFee || 0
+        medicationFee: matched.config.medicationFee || 0,
+        updatedAt: matched.config.updatedAt || matched.updatedAt
       };
 
       return {
