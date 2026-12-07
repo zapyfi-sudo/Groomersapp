@@ -4,8 +4,9 @@ import {
   fetchBusinessProfileWithStatus,
   createPublicAppointmentWithResult,
   subscribeToBusinessReviews,
-  subscribeToBusinessAppointments,
-  subscribeToBusinessConfig
+  subscribeToPublicBusinessConfig,
+  subscribeToPublicOccupancy,
+  PublicLookupFailureReason
 } from '../utils/api';
 import { formatDateSpanish, compressImage } from '../utils/storage';
 import { normalizePhoneForWhatsApp } from '../utils/phoneUtils';
@@ -54,7 +55,8 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     appointments: Appointment[];
   } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [loadErrorKind, setLoadErrorKind] = useState<'quota_exceeded' | 'not_found' | null>(null);
+  const [loadErrorKind, setLoadErrorKind] = useState<PublicLookupFailureReason | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
 
   // Form states
   const [selectedServiceId, setSelectedServiceId] = useState<string>('');
@@ -359,15 +361,9 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
               return;
             }
           }
-          if (outcome.reason === 'quota_exceeded') {
-            setLoadErrorKind('quota_exceeded');
-            setLoadError(
-              'Se alcanzó temporalmente el límite diario gratuito de consultas en la base de datos. Intenta nuevamente más tarde o verifica tu plan en Firebase.'
-            );
-          } else {
-            setLoadErrorKind('not_found');
-            setLoadError('No encontramos este negocio. Este enlace de reservas no es válido o ya no está disponible.');
-          }
+          const reason: PublicLookupFailureReason = outcome.reason || 'not_found';
+          setLoadErrorKind(reason);
+          setLoadError(reason);
         }
       })
       .catch((err) => {
@@ -397,7 +393,8 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
             return;
           }
         }
-        setLoadError('No encontramos este negocio. Este enlace de reservas no es válido o ya no está disponible.');
+        setLoadErrorKind('network_error');
+        setLoadError('network_error');
       })
       .finally(() => {
         if (isMounted) setIsLoading(false);
@@ -406,13 +403,13 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [businessIdOrSlug, isPreviewMode]);
+  }, [businessIdOrSlug, isPreviewMode, reloadNonce]);
 
-  // Real-time synchronization of business config, reviews & appointments from Cloud Firestore
+  // Real-time synchronization of sanitized public config, reviews & occupancy slots from Cloud Firestore
   useEffect(() => {
     if (!businessData?.businessId) return;
     const targetBizId = businessData.businessId;
-    const unsubConfig = subscribeToBusinessConfig(targetBizId, (incomingConfig, incomingUpdatedAt) => {
+    const unsubConfig = subscribeToPublicBusinessConfig(targetBizId, (incomingConfig, incomingUpdatedAt) => {
       if (!incomingConfig) return;
       setBusinessData((prev) => {
         if (!prev || !prev.config || prev.businessId !== targetBizId) return prev;
@@ -466,7 +463,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
       });
     });
 
-    const unsubAppointments = subscribeToBusinessAppointments(targetBizId, (incomingApts) => {
+    const unsubOccupancy = subscribeToPublicOccupancy(targetBizId, (incomingApts) => {
       if (!incomingApts) return;
       setBusinessData((prev) => {
         if (!prev || prev.businessId !== targetBizId) return prev;
@@ -480,7 +477,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     return () => {
       unsubConfig();
       unsubReviews();
-      unsubAppointments();
+      unsubOccupancy();
     };
   }, [businessData?.businessId]);
 
@@ -899,31 +896,72 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     );
   }
 
-  // 2. Clean error state: NEVER substitute another business!
+  // 2. Clean differentiated error state: NEVER substitute another business!
   if (loadError || !config) {
+    const errorTitle =
+      loadErrorKind === 'quota_exceeded'
+        ? bt.quotaExceededTitle
+        : loadErrorKind === 'network_error'
+        ? bt.networkErrorTitle
+        : loadErrorKind === 'permission_denied'
+        ? bt.permissionErrorTitle
+        : bt.businessNotFoundTitle;
+    const errorDesc =
+      loadErrorKind === 'quota_exceeded'
+        ? bt.quotaExceededDesc
+        : loadErrorKind === 'network_error'
+        ? bt.networkErrorDesc
+        : loadErrorKind === 'permission_denied'
+        ? bt.permissionErrorDesc
+        : bt.businessNotFoundDesc;
+    const errorIcon =
+      loadErrorKind === 'quota_exceeded'
+        ? 'cloud_off'
+        : loadErrorKind === 'network_error'
+        ? 'wifi_off'
+        : loadErrorKind === 'permission_denied'
+        ? 'lock'
+        : 'store';
+    const isTransientError = loadErrorKind !== null && loadErrorKind !== 'not_found';
+
     return (
       <div className="min-h-screen bg-[#fcf8ff] flex flex-col items-center justify-center p-4">
         <div className="bg-white rounded-3xl p-8 max-w-md w-full text-center shadow-xl border border-[#cfc2d2]/40 space-y-4">
-          <div className="w-16 h-16 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto text-3xl">
+          <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto text-3xl ${isTransientError ? 'bg-amber-50 text-amber-600' : 'bg-rose-50 text-rose-600'}`}>
             <span className="material-symbols-outlined text-4xl">
-              {loadErrorKind === 'quota_exceeded' ? 'cloud_off' : 'store'}
+              {errorIcon}
             </span>
           </div>
           <h2 className="text-xl font-black text-[#1a1a26]">
-            {bt.businessNotFoundTitle}
+            {errorTitle}
           </h2>
           <p className="text-xs text-[#7e7482] leading-relaxed">
-            {bt.businessNotFoundDesc}
+            {errorDesc}
           </p>
-          {isPreviewMode && onClosePreview && (
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button
               type="button"
-              onClick={onClosePreview}
-              className="mt-4 px-5 py-2.5 rounded-xl bg-[#2e004e] text-white text-xs font-bold hover:bg-[#4b0878] transition-all cursor-pointer"
+              onClick={() => {
+                setLoadError(null);
+                setLoadErrorKind(null);
+                setIsLoading(true);
+                setReloadNonce((n) => n + 1);
+              }}
+              className="px-5 py-2.5 rounded-xl bg-[#f9b900] text-[#261900] text-xs font-black hover:bg-[#ffdea1] transition-all cursor-pointer flex items-center gap-1.5"
             >
-              {bt.exitPreview}
+              <span className="material-symbols-outlined text-sm">refresh</span>
+              <span>{bt.retryLoadBtn}</span>
             </button>
-          )}
+            {isPreviewMode && onClosePreview && (
+              <button
+                type="button"
+                onClick={onClosePreview}
+                className="px-5 py-2.5 rounded-xl bg-[#2e004e] text-white text-xs font-bold hover:bg-[#4b0878] transition-all cursor-pointer"
+              >
+                {bt.exitPreview}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );

@@ -1,8 +1,11 @@
 import { UserAccount, BusinessAccountData, SalonConfig, Pet, Appointment, SalonService, SaleRecord } from '../types';
 import { DEFAULT_SALON_CONFIG, compressImage } from './storage';
 import { generateStableBusinessId, slugify, extractSlugOnly } from './slugUtils';
-import { saveBusinessToFirestore } from './firebase';
-import { syncBusinessToServer } from './api';
+import {
+  checkSlugAvailabilityCombined,
+  syncBusinessWithStatus,
+  markPendingCloudSync
+} from './api';
 import { normalizeAndMergeReviews, mergeAppointments } from './syncHelpers';
 import { AppLanguage } from './translations';
 import { getDefaultWhatsAppTemplates } from './phoneUtils';
@@ -417,6 +420,27 @@ export async function createNewBusinessAccount(params: {
   const now = new Date().toISOString();
   const resolvedLang: AppLanguage = params.language || 'es-LA';
 
+  const baseSlug = slugify(params.businessName || 'mipeluqueria', 'mipeluqueria');
+  let initialSlug = baseSlug;
+  try {
+    const slugCandidates = [
+      baseSlug,
+      `${baseSlug}-2`,
+      `${baseSlug}-3`,
+      `${baseSlug}-${newBizId.split('_').pop() || Math.random().toString(36).slice(2, 6)}`
+    ];
+    for (const candidate of slugCandidates) {
+      const check = await Promise.race([
+        checkSlugAvailabilityCombined(candidate, newBizId),
+        new Promise<{ available: boolean }>((resolve) => setTimeout(() => resolve({ available: true }), 1800))
+      ]);
+      if (check.available) {
+        initialSlug = candidate;
+        break;
+      }
+    }
+  } catch {}
+
   // Fresh, clean business config for new user (no fake customers, fake locations, or fake reviews)
   const newConfig: SalonConfig = {
     ...DEFAULT_SALON_CONFIG,
@@ -434,7 +458,7 @@ export async function createNewBusinessAccount(params: {
     googleMapsPlaceName: undefined,
     googleMapsUrl: undefined,
     coordinates: undefined,
-    bookingSlug: slugify(params.businessName || 'mipeluqueria', 'mipeluqueria'),
+    bookingSlug: initialSlug,
     whatsappTemplates: getDefaultWhatsAppTemplates(resolvedLang),
     simultaneousCapacity: 2,
     updatedAt: now,
@@ -517,15 +541,16 @@ export async function createNewBusinessAccount(params: {
 
   updateSyncMirror(newAccount, newData, allAccounts);
 
-  // Cloud and server sync with bounded wait so slug & business doc exist immediately after registration
+  // Cloud and server sync with 5s timeout so slug, publicBusinesses, and business doc exist immediately after registration
+  markPendingCloudSync(newBizId, true);
   try {
-    await Promise.race([
-      Promise.allSettled([
-        saveBusinessToFirestore(newBizId, newConfig),
-        syncBusinessToServer(newBizId, newConfig)
-      ]),
-      new Promise<void>((resolve) => setTimeout(resolve, 2500))
+    const syncOutcome = await Promise.race([
+      syncBusinessWithStatus(newBizId, newConfig),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000))
     ]);
+    if (syncOutcome && syncOutcome.firestoreOk) {
+      markPendingCloudSync(newBizId, false);
+    }
   } catch {}
 
   return { account: newAccount, data: newData };

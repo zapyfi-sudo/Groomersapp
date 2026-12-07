@@ -781,6 +781,14 @@ export interface Translations {
     ratingsOpinionWordPlural: string;
     ratingsReceivedListEmpty: string;
     ratingsServicePrefix: string;
+    onlineVerifying: string;
+    onlinePendingSync: string;
+    onlineConflict: string;
+    onlineQuotaLimited: string;
+    retryPublishBtn: string;
+    verifyingLink: string;
+    linkSyncPendingWarning: string;
+    reviewLinkSyncPendingWarning: string;
   };
 
   // Service & Medication Managers & Modals
@@ -1130,6 +1138,13 @@ export interface Translations {
     summaryArrivalOrder: string;
     dateOnlyLabel: string;
     waBookingMessageArrivalOrder: string; // {salonName}, {petName}, {date}, {serviceName}
+    quotaExceededTitle: string;
+    quotaExceededDesc: string;
+    networkErrorTitle: string;
+    networkErrorDesc: string;
+    permissionErrorTitle: string;
+    permissionErrorDesc: string;
+    retryLoadBtn: string;
   };
 
   // Public Review Page
@@ -1163,6 +1178,13 @@ export interface Translations {
     errSaveFailed: string;
     errConnectionFailed: string;
     recentReviewsTitle: string;
+    quotaExceededTitle: string;
+    quotaExceededDesc: string;
+    networkErrorTitle: string;
+    networkErrorDesc: string;
+    permissionErrorTitle: string;
+    permissionErrorDesc: string;
+    retryLoadBtn: string;
   };
 
   // PDF Report

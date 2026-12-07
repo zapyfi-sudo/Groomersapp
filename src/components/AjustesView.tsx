@@ -19,9 +19,17 @@ import { COUNTRIES, CURRENCIES } from '../utils/countries';
 import { AppLanguage, LANGUAGE_OPTIONS } from '../utils/translations';
 import { compressImage } from '../utils/storage';
 import { slugify, cleanSlugInput, extractSlugOnly, buildPublicReviewUrl } from '../utils/slugUtils';
-import { syncBusinessToServer, updateReviewRequestStateInFirestore } from '../utils/api';
+import {
+  syncBusinessToServer,
+  syncBusinessWithStatus,
+  updateReviewRequestStateInFirestore,
+  checkSlugAvailabilityCombined,
+  verifyAndRepairPublicLink,
+  hasPendingCloudSync,
+  VerifiedLinkBadgeStatus
+} from '../utils/api';
 import { persistActiveConfig } from '../utils/saasDb';
-import { checkSlugAvailabilityInFirestore, uploadImageToStorage } from '../utils/firebase';
+import { uploadImageToStorage } from '../utils/firebase';
 import { normalizePhoneForWhatsApp, openWhatsAppUrl } from '../utils/phoneUtils';
 import { formatPrice } from '../utils/priceUtils';
 import { getAppointmentTimestamp } from '../utils/petSorting';
@@ -407,6 +415,127 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
   const [isCopied, setIsCopied] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [savedToast, setSavedToast] = useState<string | null>(null);
+  const [linkPublishStatus, setLinkPublishStatus] = useState<'checking' | VerifiedLinkBadgeStatus>(() => {
+    const bizId = activeAccount?.businessId || config.id || 'biz_main';
+    return hasPendingCloudSync(bizId) ? 'pending_sync' : 'checking';
+  });
+  const [isRetryingPublish, setIsRetryingPublish] = useState<boolean>(false);
+
+  useEffect(() => {
+    const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
+    const currentSlug = extractSlugOnly(config.bookingSlug) || activeSlug;
+    if (!persistentBizId || !currentSlug) return;
+    if (selectedSection !== 'enlace' && selectedSection !== 'calificaciones' && selectedSection !== null) return;
+
+    let cancelled = false;
+    setLinkPublishStatus(hasPendingCloudSync(persistentBizId) ? 'pending_sync' : 'checking');
+
+    verifyAndRepairPublicLink(persistentBizId, currentSlug, {
+      ...config,
+      id: persistentBizId,
+      name: businessName.trim() || config.name,
+      logoUrl: logoUrl || config.logoUrl || '',
+      country: selectedCountry,
+      city: selectedCity.trim(),
+      address: address.trim(),
+      bookingSlug: currentSlug,
+      reviewSlug: extractSlugOnly(config.reviewSlug) || activeReviewSlug,
+      language: selectedLanguage,
+      services: servicesList,
+      medicationProducts,
+      activeDays,
+      useSpecificTimeBooking,
+      dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
+      dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
+      showGeneralHoursInDailyMode,
+      generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
+      generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : ''
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setLinkPublishStatus(res.status);
+          if (res.status === 'conflict') {
+            setSlugSaveError(st.linkUnavailableError);
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLinkPublishStatus('pending_sync');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSection, config.id, activeAccount?.businessId, activeSlug]);
+
+  const handleRetryPublishPublicLink = async () => {
+    const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
+    const targetSlug =
+      cleanSlugInput(customSlug) ||
+      extractSlugOnly(config.bookingSlug) ||
+      slugify(businessName || config.name || persistentBizId, persistentBizId);
+    const targetReviewSlug =
+      cleanSlugInput(reviewSlug) ||
+      extractSlugOnly(config.reviewSlug) ||
+      targetSlug;
+
+    setIsRetryingPublish(true);
+    setSlugSaveError(null);
+    setReviewSlugSaveError(null);
+
+    try {
+      const configToSync: SalonConfig = {
+        ...config,
+        id: persistentBizId,
+        name: businessName.trim() || config.name,
+        logoUrl: logoUrl || config.logoUrl || '',
+        country: selectedCountry,
+        city: selectedCity.trim(),
+        address: address.trim(),
+        bookingSlug: targetSlug,
+        reviewSlug: targetReviewSlug,
+        language: selectedLanguage,
+        services: servicesList,
+        medicationProducts,
+        activeDays,
+        useSpecificTimeBooking,
+        dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
+        dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
+        showGeneralHoursInDailyMode,
+        generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
+        generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
+        updatedAt: new Date().toISOString()
+      };
+
+      await persistActiveConfig(configToSync);
+      const syncRes = await syncBusinessWithStatus(persistentBizId, configToSync, undefined, appointments);
+
+      if (syncRes.firestoreErrorCode === 'slug-conflict') {
+        setLinkPublishStatus('conflict');
+        setSlugSaveError(st.linkUnavailableError);
+        setSavedToast(st.linkUnavailableError);
+      } else if (syncRes.firestoreOk) {
+        const verified = await verifyAndRepairPublicLink(persistentBizId, targetSlug, configToSync);
+        setLinkPublishStatus(verified.status);
+        setSavedToast(verified.status === 'published' ? st.linkSavedSuccess : st.linkSyncPendingWarning);
+      } else if (syncRes.firestoreErrorCode === 'resource-exhausted') {
+        setLinkPublishStatus('quota_limited');
+        setSavedToast(st.linkSyncPendingWarning);
+      } else {
+        setLinkPublishStatus('pending_sync');
+        setSavedToast(st.linkSyncPendingWarning);
+      }
+      setTimeout(() => setSavedToast(null), 4000);
+    } catch {
+      setLinkPublishStatus('pending_sync');
+      setSavedToast(st.linkSyncPendingWarning);
+      setTimeout(() => setSavedToast(null), 4000);
+    } finally {
+      setIsRetryingPublish(false);
+    }
+  };
 
   const dayLettersMap = getDayLetters(lang);
   const daysList = [
@@ -584,14 +713,15 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     }
 
     try {
-      const checkPromise = checkSlugAvailabilityInFirestore(targetReviewSlug, persistentBizId);
+      const checkPromise = checkSlugAvailabilityCombined(targetReviewSlug, persistentBizId);
       const checkTimeout = new Promise<{ available: boolean; conflictBusinessName?: string }>((resolve) =>
-        setTimeout(() => resolve({ available: true }), 2000)
+        setTimeout(() => resolve({ available: true }), 2500)
       );
       const check = await Promise.race([checkPromise, checkTimeout]);
 
       if (!check.available) {
         setReviewSlugSaveError(st.reviewSlugUnavailableError);
+        setLinkPublishStatus('conflict');
         setIsSavingReviewSlug(false);
         return;
       }
@@ -645,23 +775,39 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         } catch {}
       }
 
+      let syncRes: { ok: boolean; firestoreOk: boolean; firestoreErrorCode?: string } = {
+        ok: false,
+        firestoreOk: false
+      };
       try {
-        const syncPromise = syncBusinessToServer(
+        const syncPromise = syncBusinessWithStatus(
           persistentBizId,
           updatedConfig,
           undefined,
           appointments
         );
-        await Promise.race([
+        syncRes = await Promise.race([
           syncPromise,
-          new Promise((resolve) => setTimeout(resolve, 2500))
+          new Promise<{ ok: boolean; firestoreOk: boolean }>((resolve) =>
+            setTimeout(() => resolve({ ok: true, firestoreOk: false }), 4000)
+          )
         ]);
       } catch (syncErr) {
         console.warn('[REVIEW SLUG BACKGROUND SYNC NOTICE]', syncErr);
       }
 
-      setSavedToast(st.reviewSlugSavedSuccess);
-      setTimeout(() => setSavedToast(null), 3500);
+      if (syncRes.firestoreErrorCode === 'slug-conflict') {
+        setLinkPublishStatus('conflict');
+        setReviewSlugSaveError(st.reviewSlugUnavailableError);
+      } else if (syncRes.firestoreOk) {
+        setLinkPublishStatus('published');
+        setSavedToast(st.reviewSlugSavedSuccess);
+        setTimeout(() => setSavedToast(null), 3500);
+      } else {
+        setLinkPublishStatus(syncRes.firestoreErrorCode === 'resource-exhausted' ? 'quota_limited' : 'pending_sync');
+        setSavedToast(st.reviewLinkSyncPendingWarning);
+        setTimeout(() => setSavedToast(null), 4500);
+      }
     } catch (err) {
       console.error('[REVIEW SLUG SAVE ERROR]', err);
       const msg = err instanceof Error ? err.message : st.reviewSlugInvalidError;
@@ -836,15 +982,16 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     }
 
     try {
-      // 1. Fast availability check (with 2s timeout guard so slow network never hangs the user)
-      const checkPromise = checkSlugAvailabilityInFirestore(targetSlug, persistentBizId);
+      // 1. Cross-backend availability check (Firestore + Express Server API)
+      const checkPromise = checkSlugAvailabilityCombined(targetSlug, persistentBizId);
       const checkTimeout = new Promise<{ available: boolean; conflictBusinessName?: string }>((resolve) =>
-        setTimeout(() => resolve({ available: true }), 2000)
+        setTimeout(() => resolve({ available: true }), 2500)
       );
       const check = await Promise.race([checkPromise, checkTimeout]);
 
       if (!check.available) {
         setSlugSaveError(st.linkUnavailableError);
+        setLinkPublishStatus('conflict');
         setIsSavingSlug(false);
         return;
       }
@@ -896,24 +1043,40 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         } catch {}
       }
 
-      // 3. Sync to Server and Firestore (non-blocking for instant responsiveness)
+      // 3. Sync to Server and Cloud Firestore and verify real publication status
+      let syncRes: { ok: boolean; firestoreOk: boolean; firestoreErrorCode?: string } = {
+        ok: false,
+        firestoreOk: false
+      };
       try {
-        const syncPromise = syncBusinessToServer(
+        const syncPromise = syncBusinessWithStatus(
           persistentBizId,
           updatedConfig,
           undefined,
           appointments
         );
-        await Promise.race([
+        syncRes = await Promise.race([
           syncPromise,
-          new Promise((resolve) => setTimeout(resolve, 2500))
+          new Promise<{ ok: boolean; firestoreOk: boolean }>((resolve) =>
+            setTimeout(() => resolve({ ok: true, firestoreOk: false }), 4000)
+          )
         ]);
       } catch (syncErr) {
         console.warn('[SLUG BACKGROUND SYNC NOTICE]', syncErr);
       }
 
-      setSavedToast(st.linkSavedSuccess);
-      setTimeout(() => setSavedToast(null), 3500);
+      if (syncRes.firestoreErrorCode === 'slug-conflict') {
+        setLinkPublishStatus('conflict');
+        setSlugSaveError(st.linkUnavailableError);
+      } else if (syncRes.firestoreOk) {
+        setLinkPublishStatus('published');
+        setSavedToast(st.linkSavedSuccess);
+        setTimeout(() => setSavedToast(null), 3500);
+      } else {
+        setLinkPublishStatus(syncRes.firestoreErrorCode === 'resource-exhausted' ? 'quota_limited' : 'pending_sync');
+        setSavedToast(st.linkSyncPendingWarning);
+        setTimeout(() => setSavedToast(null), 4500);
+      }
     } catch (err) {
       console.error('[SLUG SAVE ERROR]', err);
       const msg = err instanceof Error ? err.message : st.linkInvalidError;
@@ -1124,8 +1287,8 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         } catch {}
       }
 
-      const remoteSuccess = await syncBusinessToServer(persistentBizId, updatedConfig, undefined, appointments);
-      if (!remoteSuccess) {
+      const syncRes = await syncBusinessWithStatus(persistentBizId, updatedConfig, undefined, appointments);
+      if (!syncRes.ok) {
         console.warn('[SAVE NOTICE] Server/cloud sync returned false, but local database persistence succeeded.');
       }
 
@@ -1141,8 +1304,20 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         }
       }
 
-      setSavedToast(st.changesSavedSuccess);
-      setTimeout(() => setSavedToast(null), 3500);
+      if (syncRes.firestoreErrorCode === 'slug-conflict') {
+        setLinkPublishStatus('conflict');
+        setSlugSaveError(st.linkUnavailableError);
+        setSavedToast(st.linkUnavailableError);
+        setTimeout(() => setSavedToast(null), 4500);
+      } else if (syncRes.firestoreOk) {
+        setLinkPublishStatus('published');
+        setSavedToast(st.changesSavedSuccess);
+        setTimeout(() => setSavedToast(null), 3500);
+      } else {
+        setLinkPublishStatus(syncRes.firestoreErrorCode === 'resource-exhausted' ? 'quota_limited' : 'pending_sync');
+        setSavedToast(st.linkSyncPendingWarning);
+        setTimeout(() => setSavedToast(null), 4500);
+      }
     } catch (err) {
       console.error('[SAVE ALL ERROR]', err);
       const errorMsg = err instanceof Error ? err.message : t.common.errorOccurred;
@@ -1375,13 +1550,31 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
           {selectedSection === 'enlace' && (
             <div className="max-w-3xl space-y-6">
               <div className="bg-[#2e004e] text-white rounded-3xl p-6 sm:p-8 shadow-xl relative overflow-hidden space-y-6">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 text-xs font-bold text-[#f9b900] tracking-wider uppercase">
                     <span className="material-symbols-outlined text-base">public</span>
                     <span>{st.shareLinkBadge}</span>
                   </div>
-                  <span className="px-3 py-1 rounded-full bg-emerald-400 text-[#1a1a26] text-xs font-black">
-                    {st.online247}
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-black ${
+                      linkPublishStatus === 'published'
+                        ? 'bg-emerald-400 text-[#1a1a26]'
+                        : linkPublishStatus === 'checking'
+                        ? 'bg-white/20 text-white'
+                        : linkPublishStatus === 'conflict'
+                        ? 'bg-rose-400 text-white'
+                        : 'bg-amber-300 text-[#261900]'
+                    }`}
+                  >
+                    {linkPublishStatus === 'published'
+                      ? st.online247
+                      : linkPublishStatus === 'checking'
+                      ? st.onlineVerifying
+                      : linkPublishStatus === 'conflict'
+                      ? st.onlineConflict
+                      : linkPublishStatus === 'quota_limited'
+                      ? st.onlineQuotaLimited
+                      : st.onlinePendingSync}
                   </span>
                 </div>
 
@@ -1391,6 +1584,27 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                     {st.shareLinkSubtitle}
                   </p>
                 </div>
+
+                {/* Honest verification warning banner if cloud link is not confirmed published */}
+                {linkPublishStatus !== 'published' && linkPublishStatus !== 'checking' && (
+                  <div className="p-3.5 rounded-2xl bg-amber-400/15 border border-amber-300/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-2 text-xs text-amber-100 leading-relaxed">
+                      <span className="material-symbols-outlined text-base text-amber-300 shrink-0 mt-0.5">warning</span>
+                      <span>
+                        {linkPublishStatus === 'conflict' ? st.linkUnavailableError : st.linkSyncPendingWarning}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRetryPublishPublicLink}
+                      disabled={isRetryingPublish}
+                      className="px-3.5 py-2 bg-[#f9b900] hover:bg-[#ffdea1] text-[#261900] font-black text-xs rounded-xl shrink-0 transition-all active:scale-95 cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
+                    >
+                      <span className={`material-symbols-outlined text-sm ${isRetryingPublish ? 'animate-spin' : ''}`}>refresh</span>
+                      <span>{isRetryingPublish ? st.verifyingLink : st.retryPublishBtn}</span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Preview Card with Business Logo */}
                 <div className="bg-white/10 backdrop-blur-xs rounded-2xl p-4 border border-white/20 flex flex-col sm:flex-row items-center sm:items-center justify-between gap-4">
@@ -1406,10 +1620,28 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                       />
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-black text-lg text-white truncate">{businessName}</h3>
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-400 text-[#1a1a26] text-[10px] font-black uppercase">
-                          {st.online247}
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                            linkPublishStatus === 'published'
+                              ? 'bg-emerald-400 text-[#1a1a26]'
+                              : linkPublishStatus === 'checking'
+                              ? 'bg-white/20 text-white'
+                              : linkPublishStatus === 'conflict'
+                              ? 'bg-rose-400 text-white'
+                              : 'bg-amber-300 text-[#261900]'
+                          }`}
+                        >
+                          {linkPublishStatus === 'published'
+                            ? st.online247
+                            : linkPublishStatus === 'checking'
+                            ? st.onlineVerifying
+                            : linkPublishStatus === 'conflict'
+                            ? st.onlineConflict
+                            : linkPublishStatus === 'quota_limited'
+                            ? st.onlineQuotaLimited
+                            : st.onlinePendingSync}
                         </span>
                       </div>
                       <p className="text-xs text-[#e3e0f1] truncate mt-0.5">
@@ -2587,13 +2819,31 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
 
                 {/* SECCIÓN: ENLACE PÚBLICO PARA RECIBIR CALIFICACIONES (FEATURE A: PARIDAD CON ENLACE PARA CLIENTES) */}
                 <div className="bg-[#2e004e] text-white rounded-3xl p-6 sm:p-8 shadow-xl relative overflow-hidden space-y-6">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-2 text-xs font-bold text-[#f9b900] tracking-wider uppercase">
                       <span className="material-symbols-outlined text-base">reviews</span>
                       <span>{st.reviewLinkBadge}</span>
                     </div>
-                    <span className="px-3 py-1 rounded-full bg-emerald-400 text-[#1a1a26] text-xs font-black">
-                      {st.reviewLinkActiveStatus}
+                    <span
+                      className={`px-3 py-1 rounded-full text-xs font-black ${
+                        linkPublishStatus === 'published'
+                          ? 'bg-emerald-400 text-[#1a1a26]'
+                          : linkPublishStatus === 'checking'
+                          ? 'bg-white/20 text-white'
+                          : linkPublishStatus === 'conflict'
+                          ? 'bg-rose-400 text-white'
+                          : 'bg-amber-300 text-[#261900]'
+                      }`}
+                    >
+                      {linkPublishStatus === 'published'
+                        ? st.reviewLinkActiveStatus
+                        : linkPublishStatus === 'checking'
+                        ? st.onlineVerifying
+                        : linkPublishStatus === 'conflict'
+                        ? st.onlineConflict
+                        : linkPublishStatus === 'quota_limited'
+                        ? st.onlineQuotaLimited
+                        : st.onlinePendingSync}
                     </span>
                   </div>
 
@@ -2603,6 +2853,26 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                       {st.reviewLinkSubtitle}
                     </p>
                   </div>
+
+                  {linkPublishStatus !== 'published' && linkPublishStatus !== 'checking' && (
+                    <div className="p-3.5 rounded-2xl bg-amber-400/15 border border-amber-300/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2 text-xs text-amber-100 leading-relaxed">
+                        <span className="material-symbols-outlined text-base text-amber-300 shrink-0 mt-0.5">warning</span>
+                        <span>
+                          {linkPublishStatus === 'conflict' ? st.reviewSlugUnavailableError : st.reviewLinkSyncPendingWarning}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRetryPublishPublicLink}
+                        disabled={isRetryingPublish}
+                        className="px-3.5 py-2 bg-[#f9b900] hover:bg-[#ffdea1] text-[#261900] font-black text-xs rounded-xl shrink-0 transition-all active:scale-95 cursor-pointer disabled:opacity-60 flex items-center justify-center gap-1.5"
+                      >
+                        <span className={`material-symbols-outlined text-sm ${isRetryingPublish ? 'animate-spin' : ''}`}>refresh</span>
+                        <span>{isRetryingPublish ? st.verifyingLink : st.retryPublishBtn}</span>
+                      </button>
+                    </div>
+                  )}
 
                   {/* Business Preview Sub-Card */}
                   <div className="bg-white/10 backdrop-blur-xs rounded-2xl p-4 border border-white/20 flex flex-col sm:flex-row items-center sm:items-center justify-between gap-4">
@@ -2618,10 +2888,28 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                         />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="font-black text-lg text-white truncate">{businessName}</h3>
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-400 text-[#1a1a26] text-[10px] font-black uppercase">
-                            {st.online247}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                              linkPublishStatus === 'published'
+                                ? 'bg-emerald-400 text-[#1a1a26]'
+                                : linkPublishStatus === 'checking'
+                                ? 'bg-white/20 text-white'
+                                : linkPublishStatus === 'conflict'
+                                ? 'bg-rose-400 text-white'
+                                : 'bg-amber-300 text-[#261900]'
+                            }`}
+                          >
+                            {linkPublishStatus === 'published'
+                              ? st.online247
+                              : linkPublishStatus === 'checking'
+                              ? st.onlineVerifying
+                              : linkPublishStatus === 'conflict'
+                              ? st.onlineConflict
+                              : linkPublishStatus === 'quota_limited'
+                              ? st.onlineQuotaLimited
+                              : st.onlinePendingSync}
                           </span>
                         </div>
                         <p className="text-xs text-[#e3e0f1] truncate mt-0.5">

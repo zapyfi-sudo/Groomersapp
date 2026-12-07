@@ -1,14 +1,20 @@
 import { SalonConfig, SalonService, Appointment, Pet, ClientReview, ReviewRequestState, SaleRecord } from '../types';
-import { decodePublicProfileToken, extractSlugOnly } from './slugUtils';
+import { decodePublicProfileToken, extractSlugOnly, cleanSlugInput } from './slugUtils';
 import {
   getBusinessFromFirestore,
-  saveBusinessToFirestore,
+  saveBusinessToFirestoreWithResult,
+  FirestoreSaveResult,
+  verifyPublicLinkInFirestore,
+  repairPublicBusinessInFirestore,
+  checkSlugAvailabilityInFirestore,
   addAppointmentToFirestoreWithTimeout,
   addAppointmentToFirestoreResultWithTimeout,
   updateAppointmentInFirestore,
   subscribeToBusinessAppointments,
   subscribeToBusinessPets,
   subscribeToBusinessConfig,
+  subscribeToPublicBusinessConfig,
+  subscribeToPublicOccupancy,
   addReviewToFirestore,
   subscribeToBusinessReviews,
   updateReviewRequestStateInFirestore,
@@ -17,7 +23,8 @@ import {
   fetchSalesFromFirestore,
   upsertPetInFirestore,
   fetchAppointmentsAndPetsFromFirestore,
-  getLastFirestoreReadErrorKind
+  getLastFirestoreReadErrorKind,
+  isQuotaExhausted
 } from './firebase';
 import {
   normalizeAndMergeReviews,
@@ -30,6 +37,8 @@ export {
   subscribeToBusinessAppointments,
   subscribeToBusinessPets,
   subscribeToBusinessConfig,
+  subscribeToPublicBusinessConfig,
+  subscribeToPublicOccupancy,
   subscribeToBusinessReviews,
   updateReviewRequestStateInFirestore,
   subscribeToBusinessSales,
@@ -56,17 +65,24 @@ export function getApiUrl(path: string): string {
   return `http://localhost:${port}${path.startsWith('/') ? path : '/' + path}`;
 }
 
-async function fetchServerProfile(rawTarget: string, cleanTarget: string): Promise<PublicBusinessResult | null> {
+async function fetchServerProfile(
+  rawTarget: string,
+  cleanTarget: string,
+  options?: { publicOnly?: boolean }
+): Promise<{ result: PublicBusinessResult | null; networkError: boolean }> {
   const targetsToTry = [cleanTarget];
   if (rawTarget !== cleanTarget && !targetsToTry.includes(rawTarget)) {
     targetsToTry.push(rawTarget);
   }
+  const isPublic = options?.publicOnly !== false;
+  let networkError = false;
 
   for (const target of targetsToTry) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 3000);
     try {
-      const res = await fetch(getApiUrl(`/api/businesses/${encodeURIComponent(target)}`), {
+      const url = getApiUrl(`/api/businesses/${encodeURIComponent(target)}${isPublic ? '?public=1' : ''}`);
+      const res = await fetch(url, {
         cache: 'no-store',
         headers: { 'Cache-Control': 'no-cache, no-store' },
         signal: controller.signal
@@ -92,27 +108,31 @@ async function fetchServerProfile(rawTarget: string, cleanTarget: string): Promi
           };
 
           return {
-            businessId: data.businessId,
-            config: resolvedConfig,
-            services: cleanSvcs,
-            appointments: data.appointments || [],
-            pets: data.pets || [],
-            sales: data.sales || [],
-            updatedAt: resolvedUpdatedAt
+            result: {
+              businessId: data.businessId,
+              config: resolvedConfig,
+              services: cleanSvcs,
+              appointments: data.appointments || [],
+              pets: isPublic ? [] : data.pets || [],
+              sales: isPublic ? [] : data.sales || [],
+              updatedAt: resolvedUpdatedAt
+            },
+            networkError: false
           };
         }
       }
     } catch {
       clearTimeout(timeoutId);
+      networkError = true;
     }
   }
-  return null;
+  return { result: null, networkError };
 }
 
 async function fetchFirestoreProfile(
   rawTarget: string,
   cleanTarget: string,
-  options?: { summaryOnly?: boolean }
+  options?: { summaryOnly?: boolean; publicOnly?: boolean; forceFresh?: boolean }
 ): Promise<PublicBusinessResult | null> {
   try {
     let firestoreResult = await getBusinessFromFirestore(rawTarget, options);
@@ -202,26 +222,34 @@ async function resolveCanonicalBusinessId(businessIdOrSlug: string): Promise<str
   return raw;
 }
 
+export type PublicLookupFailureReason = 'quota_exceeded' | 'network_error' | 'permission_denied' | 'not_found';
+
 export interface BusinessProfileLookupOutcome {
   profile: PublicBusinessResult | null;
-  reason?: 'quota_exceeded' | 'not_found';
+  reason?: PublicLookupFailureReason;
 }
 
 export async function fetchBusinessProfileWithStatus(
   idOrSlug: string,
-  options?: { summaryOnly?: boolean }
+  options?: { summaryOnly?: boolean; publicOnly?: boolean; forceFresh?: boolean }
 ): Promise<BusinessProfileLookupOutcome> {
   if (!idOrSlug) return { profile: null, reason: 'not_found' };
   const rawTarget = idOrSlug.trim();
   const cleanTarget = extractSlugOnly(idOrSlug) || rawTarget;
+  const effectiveOptions = {
+    summaryOnly: options?.summaryOnly,
+    publicOnly: options?.publicOnly ?? true,
+    forceFresh: options?.forceFresh
+  };
 
   // 1. Query both Server API and Cloud Firestore in parallel
   const [serverSettled, firestoreSettled] = await Promise.allSettled([
-    fetchServerProfile(rawTarget, cleanTarget),
-    fetchFirestoreProfile(rawTarget, cleanTarget, options)
+    fetchServerProfile(rawTarget, cleanTarget, { publicOnly: effectiveOptions.publicOnly }),
+    fetchFirestoreProfile(rawTarget, cleanTarget, effectiveOptions)
   ]);
 
-  const serverResult = serverSettled.status === 'fulfilled' ? serverSettled.value : null;
+  const serverPayload = serverSettled.status === 'fulfilled' ? serverSettled.value : { result: null, networkError: false };
+  const serverResult = serverPayload.result;
   const firestoreResult = firestoreSettled.status === 'fulfilled' ? firestoreSettled.value : null;
 
   let resolvedResult: PublicBusinessResult | null = null;
@@ -388,11 +416,23 @@ export async function fetchBusinessProfileWithStatus(
     }
   }
 
-  // 5. Distinguish Firestore read quota exhaustion from genuine missing business links
+  // 5. Distinguish Firestore quota, permission, or network failures from genuine not_found
   const lastReadErr = getLastFirestoreReadErrorKind();
+  let failureReason: PublicLookupFailureReason = 'not_found';
+  if (lastReadErr === 'quota-exceeded') {
+    failureReason = 'quota_exceeded';
+  } else if (lastReadErr === 'permission-denied') {
+    failureReason = 'permission_denied';
+  } else if (
+    lastReadErr === 'offline' ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+    serverPayload.networkError
+  ) {
+    failureReason = 'network_error';
+  }
   return {
     profile: null,
-    reason: lastReadErr === 'quota-exceeded' ? 'quota_exceeded' : 'not_found'
+    reason: failureReason
   };
 }
 
@@ -402,26 +442,160 @@ export async function fetchBusinessProfileWithStatus(
  */
 export async function fetchBusinessProfile(
   idOrSlug: string,
-  options?: { summaryOnly?: boolean }
+  options?: { summaryOnly?: boolean; publicOnly?: boolean; forceFresh?: boolean }
 ): Promise<PublicBusinessResult | null> {
   const outcome = await fetchBusinessProfileWithStatus(idOrSlug, options);
   return outcome.profile;
 }
 
-const inFlightSyncs = new Map<string, Promise<boolean>>();
+export interface SyncBusinessDetailedResult {
+  ok: boolean;
+  firestoreOk: boolean;
+  serverOk: boolean;
+  firestoreErrorCode?: FirestoreSaveResult['errorCode'];
+  firestoreErrorMessage?: string;
+  conflictBusinessName?: string;
+}
+
+export type VerifiedLinkBadgeStatus = 'published' | 'pending_sync' | 'conflict' | 'quota_limited';
+
+export interface VerifiedPublicLinkState {
+  status: VerifiedLinkBadgeStatus;
+  conflictBusinessName?: string;
+  repaired?: boolean;
+}
+
+export function getPendingCloudSyncKey(businessId: string): string {
+  return `agendacan_pending_cloud_sync_${businessId}`;
+}
+
+export function markPendingCloudSync(businessId: string, pending: boolean): void {
+  if (typeof window === 'undefined' || !businessId) return;
+  try {
+    const key = getPendingCloudSyncKey(businessId);
+    if (pending) {
+      localStorage.setItem(key, new Date().toISOString());
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {}
+}
+
+export function hasPendingCloudSync(businessId: string): boolean {
+  if (typeof window === 'undefined' || !businessId) return false;
+  try {
+    return Boolean(localStorage.getItem(getPendingCloudSyncKey(businessId)));
+  } catch {
+    return false;
+  }
+}
 
 /**
- * Persists the business configuration to Cloud Firestore and Server API in parallel.
- * Awaits both so changes saved in Ajustes are guaranteed to persist in Cloud Firestore AND Server API.
+ * Checks slug availability across both Cloud Firestore and Express Server API.
  */
-export async function syncBusinessToServer(
+export async function checkSlugAvailabilityCombined(
+  slug: string,
+  currentBusinessId: string
+): Promise<{ available: boolean; conflictBusinessName?: string }> {
+  const clean = extractSlugOnly(slug) || cleanSlugInput(slug);
+  if (!clean) return { available: false };
+
+  const fsTask = checkSlugAvailabilityInFirestore(clean, currentBusinessId).catch(() => ({
+    available: true
+  }));
+
+  const srvTask = (async (): Promise<{ available: boolean; conflictBusinessName?: string }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      const res = await fetch(
+        getApiUrl(`/api/slugs/${encodeURIComponent(clean)}/check?businessId=${encodeURIComponent(currentBusinessId)}`),
+        { cache: 'no-store', signal: controller.signal }
+      );
+      clearTimeout(timer);
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = await res.json();
+        return {
+          available: Boolean(data?.available),
+          conflictBusinessName: data?.conflictBusinessName
+        };
+      }
+    } catch {
+      clearTimeout(timer);
+    }
+    return { available: true };
+  })();
+
+  const [fsRes, srvRes] = await Promise.all([fsTask, srvTask]);
+  if (!fsRes.available) return fsRes;
+  if (!srvRes.available) return srvRes;
+  return { available: true };
+}
+
+/**
+ * Verifies that a business's public link is published on Cloud Firestore (slugs + publicBusinesses),
+ * attempting non-destructive self-repair when config is available and remote docs are missing.
+ */
+export async function verifyAndRepairPublicLink(
+  businessId: string,
+  slug: string,
+  configToRepair?: SalonConfig
+): Promise<VerifiedPublicLinkState> {
+  const cleanId = String(businessId || '').trim();
+  const cleanSlug = extractSlugOnly(slug) || cleanSlugInput(slug) || String(slug || '').trim();
+  if (!cleanId || !cleanSlug) {
+    return { status: 'pending_sync' };
+  }
+
+  const check = await verifyPublicLinkInFirestore(cleanId, cleanSlug);
+  if (check.status === 'published') {
+    markPendingCloudSync(cleanId, false);
+    return { status: 'published' };
+  }
+  if (check.status === 'conflict') {
+    return { status: 'conflict', conflictBusinessName: check.conflictBusinessName };
+  }
+  if (check.status === 'quota_exceeded' || isQuotaExhausted()) {
+    return { status: 'quota_limited' };
+  }
+
+  // Attempt automatic repair when missing_slug or missing_business and local config is known
+  if ((check.status === 'missing_slug' || check.status === 'missing_business') && configToRepair) {
+    const repairRes = await repairPublicBusinessInFirestore(cleanId, {
+      ...configToRepair,
+      id: cleanId,
+      bookingSlug: cleanSlug
+    });
+    if (repairRes.success) {
+      markPendingCloudSync(cleanId, false);
+      return { status: 'published', repaired: true };
+    }
+    if (repairRes.errorCode === 'slug-conflict') {
+      return { status: 'conflict', conflictBusinessName: repairRes.conflictBusinessName };
+    }
+    if (repairRes.errorCode === 'resource-exhausted') {
+      return { status: 'quota_limited' };
+    }
+  }
+
+  return { status: 'pending_sync' };
+}
+
+const inFlightSyncs = new Map<string, Promise<SyncBusinessDetailedResult>>();
+
+/**
+ * Persists business configuration to Cloud Firestore (+ publicBusinesses + slugs) and Server API,
+ * returning explicit status for each backend so the UI never displays false cloud confirmation.
+ */
+export async function syncBusinessWithStatus(
   businessId: string,
   config: SalonConfig,
   pets?: Pet[],
   appointments?: Appointment[],
   bookedRetentions?: string[],
   sales?: SaleRecord[]
-): Promise<boolean> {
+): Promise<SyncBusinessDetailedResult> {
   const targetId = businessId || config.id || 'biz_main';
   const cleanSlug = extractSlugOnly(config.bookingSlug) || config.bookingSlug;
   const cleanReviewSlug = extractSlugOnly(config.reviewSlug) || config.reviewSlug || '';
@@ -434,7 +608,6 @@ export async function syncBusinessToServer(
     reviews: normalizeAndMergeReviews(targetId, config.reviews)
   };
 
-  // Deduplicate concurrent identical sync calls (e.g. AjustesView + App.tsx onUpdateConfig)
   const dedupKey = [
     targetId,
     syncTimestamp,
@@ -453,13 +626,13 @@ export async function syncBusinessToServer(
     (configToSync.activeDays || []).join(','),
     String((configToSync.services || []).length)
   ].join('|');
+
   const existingFlight = inFlightSyncs.get(dedupKey);
   if (existingFlight) {
     return existingFlight;
   }
 
-  const runSync = async (): Promise<boolean> => {
-    // Immediately synchronize local public cache without wiping existing appointments/pets/sales if omitted
+  const runSync = async (): Promise<SyncBusinessDetailedResult> => {
     if (typeof window !== 'undefined') {
       try {
         let existingCached: Partial<PublicBusinessResult> | null = null;
@@ -503,15 +676,20 @@ export async function syncBusinessToServer(
           localStorage.setItem(`agendacan_public_biz_${cleanReviewSlug}`, serialized);
         }
       } catch (e) {
-        console.warn('Error updating local public cache in syncBusinessToServer:', e);
+        console.warn('Error updating local public cache in syncBusinessWithStatus:', e);
       }
     }
 
-    // Run Firestore sync and Server API sync concurrently and await BOTH
-    const firestorePromise = saveBusinessToFirestore(targetId, configToSync, appointments, pets).catch((err) => {
-      console.warn('[FIRESTORE SYNC WARN]', err);
-      return false;
-    });
+    const firestorePromise: Promise<FirestoreSaveResult> = saveBusinessToFirestoreWithResult(
+      targetId,
+      configToSync,
+      appointments,
+      pets
+    ).catch((err: any) => ({
+      success: false,
+      errorCode: 'unknown' as const,
+      errorMessage: err?.message || 'Firestore sync error'
+    }));
 
     const serverPromise = (async () => {
       try {
@@ -542,9 +720,21 @@ export async function syncBusinessToServer(
       return false;
     })();
 
-    const [firestoreSuccess, serverSuccess] = await Promise.all([firestorePromise, serverPromise]);
-    console.log(`[SYNC REPORT] Business ${targetId}: Server=${serverSuccess}, Firestore=${firestoreSuccess}`);
-    return firestoreSuccess || serverSuccess;
+    const [firestoreRes, serverSuccess] = await Promise.all([firestorePromise, serverPromise]);
+    markPendingCloudSync(targetId, !firestoreRes.success);
+
+    console.log(
+      `[SYNC REPORT] Business ${targetId}: Server=${serverSuccess}, Firestore=${firestoreRes.success}`
+    );
+
+    return {
+      ok: firestoreRes.success || serverSuccess,
+      firestoreOk: firestoreRes.success,
+      serverOk: serverSuccess,
+      firestoreErrorCode: firestoreRes.errorCode,
+      firestoreErrorMessage: firestoreRes.errorMessage,
+      conflictBusinessName: firestoreRes.conflictBusinessName
+    };
   };
 
   const promise = runSync().finally(() => {
@@ -554,6 +744,21 @@ export async function syncBusinessToServer(
   });
   inFlightSyncs.set(dedupKey, promise);
   return promise;
+}
+
+/**
+ * Persists the business configuration to Cloud Firestore and Server API in parallel.
+ */
+export async function syncBusinessToServer(
+  businessId: string,
+  config: SalonConfig,
+  pets?: Pet[],
+  appointments?: Appointment[],
+  bookedRetentions?: string[],
+  sales?: SaleRecord[]
+): Promise<boolean> {
+  const res = await syncBusinessWithStatus(businessId, config, pets, appointments, bookedRetentions, sales);
+  return res.ok;
 }
 
 export interface AppointmentSaveResult {

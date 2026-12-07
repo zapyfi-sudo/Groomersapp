@@ -741,7 +741,15 @@ export const en: Translations = {
     ratingsOpinionWordSingular: 'rating',
     ratingsOpinionWordPlural: 'ratings',
     ratingsReceivedListEmpty: 'No reviews or comments submitted yet.',
-    ratingsServicePrefix: 'Service:'
+    ratingsServicePrefix: 'Service:',
+    onlineVerifying: 'VERIFYING...',
+    onlinePendingSync: 'PENDING SYNC',
+    onlineConflict: 'LINK CONFLICT',
+    onlineQuotaLimited: 'CHECK PAUSED',
+    retryPublishBtn: 'Publish / Retry sync',
+    verifyingLink: 'Verifying link...',
+    linkSyncPendingWarning: 'Could not confirm public cloud publication right now. Local changes are saved; click retry to publish online.',
+    reviewLinkSyncPendingWarning: 'Could not publish the review link to the cloud. Please click save again when online.'
   },
 
   managers: {
@@ -1081,7 +1089,14 @@ export const en: Translations = {
     errNoDailySpots: 'No spots remaining for this date. Please pick another day.',
     summaryArrivalOrder: 'Arrival order',
     dateOnlyLabel: 'Date:',
-    waBookingMessageArrivalOrder: 'Hi {salonName}! I just requested an online booking for my pet {petName} on {date} — arrival order ({serviceName}).'
+    waBookingMessageArrivalOrder: 'Hi {salonName}! I just requested an online booking for my pet {petName} on {date} — arrival order ({serviceName}).',
+    quotaExceededTitle: 'Service temporarily busy',
+    quotaExceededDesc: 'The platform has temporarily reached its daily cloud read quota. Please try again in a few minutes.',
+    networkErrorTitle: 'Connection problem',
+    networkErrorDesc: 'We could not connect to the booking system. Check your internet connection and try again.',
+    permissionErrorTitle: 'Public access temporarily restricted',
+    permissionErrorDesc: 'This business has not completed its public listing yet or requires owner verification.',
+    retryLoadBtn: 'Try again'
   },
 
   publicReview: {
@@ -1113,7 +1128,14 @@ export const en: Translations = {
     errMissingStars: 'Please select a star rating for the service.',
     errSaveFailed: 'An error occurred while saving your rating. Please try again.',
     errConnectionFailed: 'Connection error while saving your rating. Check your internet and try again.',
-    recentReviewsTitle: 'Reviews from other clients'
+    recentReviewsTitle: 'Reviews from other clients',
+    quotaExceededTitle: 'Service temporarily busy',
+    quotaExceededDesc: 'The system temporarily reached its daily cloud query limit. Please try again in a few minutes.',
+    networkErrorTitle: 'Connection problem',
+    networkErrorDesc: 'We could not load this review page due to a network error. Please try again.',
+    permissionErrorTitle: 'Link verification pending',
+    permissionErrorDesc: 'This link still requires owner synchronization before accepting public reviews.',
+    retryLoadBtn: 'Try again'
   },
 
   pdf: {

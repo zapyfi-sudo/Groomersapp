@@ -15,26 +15,65 @@ service cloud.firestore {
     }
 
     function isValidBusiness(data) {
-      return (data.businessId is string && data.businessId.size() > 0 && data.businessId.size() <= 128) ||
-             (data.config is map && data.config.id is string && data.config.id.size() > 0 && data.config.id.size() <= 128) ||
-             (resource != null && (
-               (resource.data.businessId is string && resource.data.businessId.size() > 0) ||
-               (resource.data.config is map && resource.data.config.id is string && resource.data.config.id.size() > 0)
-             ));
+      return ((data.businessId is string && data.businessId.size() >= 1 && data.businessId.size() <= 128) ||
+              (data.config is map && data.config.id is string && data.config.id.size() >= 1 && data.config.id.size() <= 128)) &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 160)) &&
+             (!('bookingSlug' in data) || (data.bookingSlug is string && data.bookingSlug.size() <= 128)) &&
+             (!('reviewSlug' in data) || data.reviewSlug == null || (data.reviewSlug is string && data.reviewSlug.size() <= 128));
+    }
+
+    function isValidPublicBusiness(data) {
+      return data.keys().hasAll(['businessId', 'name', 'bookingSlug', 'config']) &&
+             data.businessId is string &&
+             data.businessId.size() >= 1 &&
+             data.businessId.size() <= 128 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 160 &&
+             data.bookingSlug is string &&
+             data.bookingSlug.size() >= 1 &&
+             data.bookingSlug.size() <= 128 &&
+             data.config is map &&
+             data.config.id is string &&
+             data.config.id == data.businessId &&
+             (!('reviewSlug' in data) || data.reviewSlug == null || (data.reviewSlug is string && data.reviewSlug.size() <= 128)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidPublicOccupancy(data) {
+      return data.keys().hasAll(['dateKey', 'count']) &&
+             data.keys().hasOnly(['dateKey', 'count', 'slots', 'updatedAt']) &&
+             data.dateKey is string &&
+             data.dateKey.size() == 10 &&
+             data.count is number &&
+             data.count >= 0 &&
+             data.count <= 5000 &&
+             (!('slots' in data) || (data.slots is list && data.slots.size() <= 500)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidSlugMapping(data) {
-      return data.slug is string &&
-             data.slug.size() > 0 &&
+      return data.keys().hasAll(['slug', 'businessId']) &&
+             data.keys().hasOnly(['slug', 'businessId', 'businessName', 'type', 'updatedAt']) &&
+             data.slug is string &&
+             data.slug.size() >= 1 &&
              data.slug.size() <= 128 &&
              data.businessId is string &&
-             data.businessId.size() > 0 &&
-             data.businessId.size() <= 128;
+             data.businessId.size() >= 1 &&
+             data.businessId.size() <= 128 &&
+             (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 160)) &&
+             (!('type' in data) || (data.type is string && data.type.size() <= 32)) &&
+             (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
     function isValidAppointment(data) {
-      return (data.id is string && data.id.size() > 0 && data.id.size() <= 128) ||
-             (resource != null && resource.data.id is string);
+      return data.id is string &&
+             data.id.size() >= 1 &&
+             data.id.size() <= 128 &&
+             (!('businessId' in data) || (data.businessId is string && data.businessId.size() >= 1 && data.businessId.size() <= 128)) &&
+             (!('status' in data) || (data.status is string && data.status.size() <= 40)) &&
+             (!('date' in data) || (data.date is string && data.date.size() <= 80)) &&
+             (!('time' in data) || (data.time is string && data.time.size() <= 40));
     }
 
     function isValidReview(data) {
@@ -71,35 +110,102 @@ service cloud.firestore {
              (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
 
+    function isValidService(data) {
+      return data.id is string &&
+             data.id.size() >= 1 &&
+             data.id.size() <= 128 &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 160));
+    }
+
+    function isValidMedication(data) {
+      return data.id is string &&
+             data.id.size() >= 1 &&
+             data.id.size() <= 128 &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 160));
+    }
+
+    function isValidPet(data) {
+      return data.id is string &&
+             data.id.size() >= 1 &&
+             data.id.size() <= 128 &&
+             (!('name' in data) || (data.name is string && data.name.size() <= 160));
+    }
+
+    function isValidSale(data) {
+      return data.id is string &&
+             data.id.size() >= 1 &&
+             data.id.size() <= 128 &&
+             (!('appointmentId' in data) || (data.appointmentId is string && data.appointmentId.size() <= 128)) &&
+             (!('amount' in data) || (data.amount is number && data.amount >= 0));
+    }
+
+    // Public non-PII business directory & schedule occupancy
+    match /publicBusinesses/{businessId} {
+      allow get: if isValidId(businessId);
+      allow list: if resource.data.bookingSlug is string && resource.data.bookingSlug.size() >= 1;
+      allow create, update: if isValidId(businessId) && isValidPublicBusiness(request.resource.data);
+      allow delete: if false;
+
+      match /occupancy/{dateKey} {
+        allow get: if isValidId(businessId) && isValidId(dateKey);
+        allow list: if isValidId(businessId) && resource.data.dateKey is string && resource.data.dateKey.size() == 10;
+        allow create, update: if isValidId(businessId) &&
+                                 isValidId(dateKey) &&
+                                 isValidPublicOccupancy(request.resource.data);
+        allow delete: if false;
+      }
+    }
+
+    // Public slug index (with cross-tenant overwrite lock)
+    match /slugs/{slug} {
+      allow get: if isValidId(slug);
+      allow list: if resource.data.slug is string && resource.data.businessId is string;
+      allow create: if isValidId(slug) && isValidSlugMapping(request.resource.data);
+      allow update: if isValidId(slug) &&
+                       isValidSlugMapping(request.resource.data) &&
+                       request.resource.data.businessId == resource.data.businessId;
+      allow delete: if false;
+    }
+
+    // Main business documents & operational subcollections
     match /businesses/{businessId} {
-      allow read: if true;
+      allow get: if isValidId(businessId);
+      allow list: if (resource.data.businessId is string && resource.data.businessId.size() >= 1) ||
+                     (resource.data.bookingSlug is string && resource.data.bookingSlug.size() >= 1);
       allow create, update: if isValidId(businessId) && isValidBusiness(request.resource.data);
       allow delete: if false;
 
       match /appointments/{appointmentId} {
-        allow read: if true;
-        allow create: if isValidId(businessId) && isValidId(appointmentId) && isValidAppointment(request.resource.data);
-        allow update, delete: if isValidId(businessId) && isValidId(appointmentId);
+        allow get: if isValidId(businessId) && isValidId(appointmentId);
+        allow list: if isValidId(businessId) && resource.data.id is string;
+        allow create, update: if isValidId(businessId) && isValidId(appointmentId) && isValidAppointment(request.resource.data);
+        allow delete: if isValidId(businessId) && isValidId(appointmentId);
       }
 
       match /services/{serviceId} {
-        allow read: if true;
-        allow create, update, delete: if isValidId(businessId) && isValidId(serviceId);
+        allow get: if isValidId(businessId) && isValidId(serviceId);
+        allow list: if isValidId(businessId) && resource.data.id is string;
+        allow create, update: if isValidId(businessId) && isValidId(serviceId) && isValidService(request.resource.data);
+        allow delete: if isValidId(businessId) && isValidId(serviceId);
       }
 
       match /medications/{medicationId} {
-        allow read: if true;
-        allow create, update, delete: if isValidId(businessId) && isValidId(medicationId);
+        allow get: if isValidId(businessId) && isValidId(medicationId);
+        allow list: if isValidId(businessId) && resource.data.id is string;
+        allow create, update: if isValidId(businessId) && isValidId(medicationId) && isValidMedication(request.resource.data);
+        allow delete: if isValidId(businessId) && isValidId(medicationId);
       }
 
       match /pets/{petId} {
-        allow read: if true;
-        allow create, update, delete: if isValidId(businessId) && isValidId(petId);
+        allow get: if isValidId(businessId) && isValidId(petId);
+        allow list: if isValidId(businessId) && resource.data.id is string;
+        allow create, update: if isValidId(businessId) && isValidId(petId) && isValidPet(request.resource.data);
+        allow delete: if isValidId(businessId) && isValidId(petId);
       }
 
       match /reviews/{reviewId} {
         allow get: if isValidId(businessId) && isValidId(reviewId);
-        allow list: if isValidId(businessId);
+        allow list: if isValidId(businessId) && resource.data.clientName is string;
         allow create: if isValidId(businessId) &&
                          isValidId(reviewId) &&
                          isValidReview(request.resource.data);
@@ -112,23 +218,20 @@ service cloud.firestore {
       }
 
       match /sales/{saleId} {
-        allow read: if true;
-        allow create, update, delete: if isValidId(businessId) && isValidId(saleId);
+        allow get: if isValidId(businessId) && isValidId(saleId);
+        allow list: if isValidId(businessId) && resource.data.id is string;
+        allow create, update: if isValidId(businessId) && isValidId(saleId) && isValidSale(request.resource.data);
+        allow delete: if isValidId(businessId) && isValidId(saleId);
       }
 
       match /dailyQuotas/{quotaId} {
-        allow read: if isValidId(businessId) && isValidId(quotaId);
+        allow get: if isValidId(businessId) && isValidId(quotaId);
+        allow list: if isValidId(businessId) && resource.data.dateKey is string;
         allow create, update: if isValidId(businessId) &&
                                  isValidId(quotaId) &&
                                  isValidDailyQuota(request.resource.data);
         allow delete: if false;
       }
-    }
-
-    match /slugs/{slug} {
-      allow read: if true;
-      allow create, update: if isValidId(slug) && isValidSlugMapping(request.resource.data);
-      allow delete: if false;
     }
   }
 }

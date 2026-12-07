@@ -22,6 +22,7 @@ import {
   collection,
   query,
   where,
+  limit,
   getDocs,
   getDocFromServer,
   getDocsFromServer,
@@ -300,6 +301,240 @@ export interface FirestoreBusinessData {
   updatedAt: string;
 }
 
+export interface PublicSlotSummary {
+  id: string;
+  businessId?: string;
+  date: string;
+  time: string;
+  status: Appointment['status'];
+  statusLabel: string;
+  groomer: string;
+  serviceName: string;
+  bookingMode?: 'specific_time' | 'daily_quota';
+  isArrivalOrder?: boolean;
+}
+
+export interface PublicOccupancyDoc {
+  dateKey: string;
+  count: number;
+  slots: PublicSlotSummary[];
+  updatedAt: string;
+}
+
+export interface PublicBusinessDoc {
+  businessId: string;
+  name: string;
+  bookingSlug: string;
+  reviewSlug?: string;
+  currency: string;
+  language?: string;
+  config: SalonConfig;
+  services: SalonService[];
+  medicationProducts: MedicationProduct[];
+  publishedAt: string;
+  updatedAt: string;
+}
+
+export interface FirestoreSaveResult {
+  success: boolean;
+  errorCode?: 'slug-conflict' | 'resource-exhausted' | 'permission-denied' | 'timeout' | 'unknown';
+  errorMessage?: string;
+  conflictBusinessName?: string;
+}
+
+export type PublicLinkVerificationStatus =
+  | 'published'
+  | 'missing_slug'
+  | 'missing_business'
+  | 'conflict'
+  | 'quota_exceeded'
+  | 'error';
+
+export interface PublicLinkVerificationResult {
+  status: PublicLinkVerificationStatus;
+  slug: string;
+  conflictBusinessName?: string;
+  hasPublicDoc?: boolean;
+  hasSlugDoc?: boolean;
+}
+
+export function buildPublicSlugCandidates(slugOrId?: string): string[] {
+  const raw = String(slugOrId || '').trim();
+  if (!raw) return [];
+  const extracted = extractSlugOnly(raw);
+  const cleaned = cleanSlugInput(raw);
+  const slugified = slugify(raw);
+  return Array.from(new Set([raw, extracted, cleaned, slugified].filter(Boolean)));
+}
+
+export function sanitizePublicReview(review: ClientReview): ClientReview {
+  const { tutorPhone: _omitPhone, ...rest } = review as any;
+  return rest as ClientReview;
+}
+
+export function sanitizePublicAppointment(apt: Appointment, businessId: string): Appointment {
+  return {
+    id: apt.id,
+    businessId: apt.businessId || businessId,
+    petId: '',
+    petName: '',
+    breed: '',
+    tutorName: '',
+    serviceName: apt.serviceName || '',
+    time: apt.time || '',
+    date: apt.date || '',
+    status: apt.status || 'pendiente',
+    statusLabel: apt.statusLabel || 'POR CONFIRMAR',
+    groomer: apt.groomer || '',
+    price: 0,
+    currency: '',
+    paymentStatus: 'por_cobrar',
+    paymentStatusLabel: '',
+    bookingMode: apt.bookingMode,
+    isArrivalOrder: apt.isArrivalOrder
+  };
+}
+
+export function toPublicSlotSummary(apt: Appointment, businessId: string): PublicSlotSummary {
+  return {
+    id: apt.id,
+    businessId: apt.businessId || businessId,
+    date: apt.date || '',
+    time: apt.time || '',
+    status: apt.status || 'pendiente',
+    statusLabel: apt.statusLabel || 'POR CONFIRMAR',
+    groomer: apt.groomer || '',
+    serviceName: apt.serviceName || '',
+    ...(apt.bookingMode ? { bookingMode: apt.bookingMode } : {}),
+    ...(apt.isArrivalOrder !== undefined ? { isArrivalOrder: Boolean(apt.isArrivalOrder) } : {})
+  };
+}
+
+export function sanitizePublicConfig(config: SalonConfig, businessId: string): SalonConfig {
+  const safeServices = (config.services || []).filter((s) => s && s.id && s.active !== false);
+  const safeMeds = (config.medicationProducts || []).filter((m) => m && m.id && m.active !== false);
+  const safeReviews = normalizeAndMergeReviews(businessId, config.reviews).map(sanitizePublicReview);
+
+  return {
+    id: businessId,
+    name: config.name || 'Groomer Aida',
+    logoUrl: config.logoUrl || '',
+    country: config.country ?? '',
+    city: config.city ?? '',
+    language: config.language,
+    phonePrefix: config.phonePrefix || '+593',
+    phone: config.phone || '',
+    address: config.address ?? '',
+    googleMapsUrl: config.googleMapsUrl,
+    googleMapsPlaceName: config.googleMapsPlaceName,
+    coordinates: config.coordinates,
+    allowSimultaneousStaff: config.allowSimultaneousStaff,
+    maxSimultaneousAppointments: config.maxSimultaneousAppointments,
+    workingDays: config.workingDays,
+    openTime: config.openTime,
+    closeTime: config.closeTime,
+    currency: config.currency || 'USD',
+    services: safeServices,
+    simultaneousCapacity: config.simultaneousCapacity || 2,
+    staffMembers: Array.isArray(config.staffMembers)
+      ? config.staffMembers.map((st) => ({
+          id: st.id,
+          name: st.name,
+          role: st.role,
+          specialty: st.specialty,
+          active: st.active,
+          shiftAvailability: st.shiftAvailability
+        }))
+      : [],
+    morningOpen: config.morningOpen,
+    morningClose: config.morningClose,
+    lunchStart: config.lunchStart,
+    lunchEnd: config.lunchEnd,
+    afternoonOpen: config.afternoonOpen,
+    afternoonClose: config.afternoonClose,
+    hasDoubleShift: config.hasDoubleShift,
+    appointmentIntervalMinutes: config.appointmentIntervalMinutes,
+    bookingSlotInterval: config.bookingSlotInterval,
+    bookingSlotMode: config.bookingSlotMode,
+    bookingSlug: config.bookingSlug,
+    reviewSlug: config.reviewSlug,
+    activeDays: config.activeDays,
+    useSpecificTimeBooking: config.useSpecificTimeBooking,
+    dailyMaxAppointments: config.dailyMaxAppointments,
+    dailyQuotaByDay: config.dailyQuotaByDay,
+    showGeneralHoursInDailyMode: config.showGeneralHoursInDailyMode,
+    generalOpenTime: config.generalOpenTime,
+    generalCloseTime: config.generalCloseTime,
+    hasMedicationProductsEnabled: config.hasMedicationProductsEnabled,
+    medicationProducts: safeMeds,
+    medicationFee: config.medicationFee || 0,
+    reviews: safeReviews,
+    updatedAt: config.updatedAt
+  };
+}
+
+export function buildPublicBusinessPayload(businessId: string, config: SalonConfig): PublicBusinessDoc {
+  const now = new Date().toISOString();
+  const cleanSlug =
+    extractSlugOnly(config.bookingSlug) ||
+    cleanSlugInput(config.bookingSlug) ||
+    slugify(config.name || 'salon', 'salon');
+  const cleanReviewSlug =
+    extractSlugOnly(config.reviewSlug) ||
+    cleanSlugInput(config.reviewSlug) ||
+    '';
+
+  const pubConfig = sanitizePublicConfig(
+    {
+      ...config,
+      id: businessId,
+      bookingSlug: cleanSlug,
+      ...(cleanReviewSlug ? { reviewSlug: cleanReviewSlug } : {})
+    },
+    businessId
+  );
+
+  let payload: PublicBusinessDoc = {
+    businessId,
+    name: pubConfig.name,
+    bookingSlug: cleanSlug,
+    ...(cleanReviewSlug ? { reviewSlug: cleanReviewSlug } : {}),
+    currency: pubConfig.currency || 'USD',
+    ...(pubConfig.language ? { language: pubConfig.language } : {}),
+    config: pubConfig,
+    services: pubConfig.services,
+    medicationProducts: pubConfig.medicationProducts || [],
+    publishedAt: now,
+    updatedAt: pubConfig.updatedAt || now
+  };
+
+  try {
+    if (JSON.stringify(payload).length > 720000) {
+      const compactServices = pubConfig.services.map((s) => ({
+        ...s,
+        imageUrl: s.imageUrl && s.imageUrl.startsWith('data:') ? undefined : s.imageUrl,
+        galleryUrls: Array.isArray(s.galleryUrls)
+          ? s.galleryUrls.filter((u) => u && !u.startsWith('data:'))
+          : undefined
+      }));
+      payload = {
+        ...payload,
+        services: compactServices,
+        config: {
+          ...pubConfig,
+          services: compactServices,
+          reviews: (pubConfig.reviews || []).slice(0, 20)
+        }
+      };
+      if (JSON.stringify(payload).length > 880000 && payload.config.logoUrl?.startsWith('data:')) {
+        payload.config.logoUrl = '';
+      }
+    }
+  } catch {}
+
+  return cleanFirestoreData(payload);
+}
+
 export enum OperationType {
   CREATE = 'create',
   UPDATE = 'update',
@@ -435,29 +670,37 @@ function recordReadFailure(err: any): void {
   }
 }
 
-async function getDocFresh<T = DocumentData>(ref: DocumentReference<T>): Promise<DocumentSnapshot<T>> {
+async function getDocFresh<T = DocumentData>(ref: DocumentReference<T>, forceFresh = false): Promise<DocumentSnapshot<T>> {
   if (isReadQuotaExhausted()) {
     lastFirestoreReadErrorKind = 'quota-exceeded';
     return getDocFromCache(ref);
   }
   try {
-    return await getDocFromServer(ref);
+    return forceFresh ? await getDocFromServer(ref) : await getDoc(ref);
   } catch (err: any) {
     recordReadFailure(err);
-    return getDocFromCache(ref);
+    try {
+      return await getDocFromCache(ref);
+    } catch {
+      throw err;
+    }
   }
 }
 
-async function getDocsFresh<T = DocumentData>(q: Query<T>): Promise<QuerySnapshot<T>> {
+async function getDocsFresh<T = DocumentData>(q: Query<T>, forceFresh = false): Promise<QuerySnapshot<T>> {
   if (isReadQuotaExhausted()) {
     lastFirestoreReadErrorKind = 'quota-exceeded';
     return getDocsFromCache(q);
   }
   try {
-    return await getDocsFromServer(q);
+    return forceFresh ? await getDocsFromServer(q) : await getDocs(q);
   } catch (err: any) {
     recordReadFailure(err);
-    return getDocsFromCache(q);
+    try {
+      return await getDocsFromCache(q);
+    } catch {
+      throw err;
+    }
   }
 }
 
@@ -673,18 +916,18 @@ export async function checkSlugAvailabilityInFirestore(
 
 // Quota guard helpers moved above getDocFresh to handle both read & write quotas cleanly.
 
-/**
- * Persists business configuration, services, medications, and slug mapping to Firestore.
- * Merges existing public appointments so client bookings are NEVER overwritten.
- */
-export async function saveBusinessToFirestore(
+export async function saveBusinessToFirestoreWithResult(
   businessId: string,
   config: SalonConfig,
-  appointments?: Appointment[],
-  pets?: Pet[]
-): Promise<boolean> {
+  _appointments?: Appointment[],
+  _pets?: Pet[]
+): Promise<FirestoreSaveResult> {
   if (isQuotaExhausted()) {
-    return false;
+    return {
+      success: false,
+      errorCode: 'resource-exhausted',
+      errorMessage: 'Cuota diaria de escritura en la nube alcanzada temporalmente.'
+    };
   }
   const cleanId = businessId || config.id || 'biz_main';
   const cleanSlug =
@@ -758,15 +1001,45 @@ export async function saveBusinessToFirestore(
     updatedAt: cleanConfig.updatedAt || now
   };
 
-  const executeSave = async (): Promise<boolean> => {
+  const executeSave = async (): Promise<FirestoreSaveResult> => {
     try {
-      // 1. Prepare main business document FIRST (guard against 1MB Firestore document limit caused by duplicated arrays/base64 images)
+      const slugEntries: Array<{ slug: string; type: string }> = [];
+      if (cleanSlug) slugEntries.push({ slug: cleanSlug, type: 'booking' });
+      if (cleanReviewSlug && cleanReviewSlug !== cleanSlug) {
+        slugEntries.push({ slug: cleanReviewSlug, type: 'review' });
+      }
+
+      // 0. Check cross-tenant slug ownership BEFORE overwriting slugs/{slug}
+      for (const entry of slugEntries) {
+        try {
+          const existingSlugSnap = await getDoc(doc(db, 'slugs', entry.slug));
+          if (existingSlugSnap.exists()) {
+            const existingData = existingSlugSnap.data();
+            if (existingData?.businessId && existingData.businessId !== cleanId) {
+              return {
+                success: false,
+                errorCode: 'slug-conflict',
+                conflictBusinessName: existingData.businessName || 'Otro negocio',
+                errorMessage: `El identificador "${entry.slug}" ya pertenece a otro negocio.`
+              };
+            }
+          }
+        } catch (slugReadErr: any) {
+          const qKind = classifyQuotaError(slugReadErr);
+          if (qKind === 'read' || qKind === 'unknown') {
+            markReadQuotaExhausted();
+          }
+        }
+      }
+
+      // 1. Prepare main business document and sanitized public projection
       const bizRef = doc(db, 'businesses', cleanId);
+      const pubRef = doc(db, 'publicBusinesses', cleanId);
+
       let payloadToSave = cleanFirestoreData(businessData);
       try {
         const estimatedBytes = JSON.stringify(payloadToSave).length;
         if (estimatedBytes > 720000) {
-          // Strip inline data: URLs from root doc services/meds (full images remain in subcollections)
           const compactServices = sanitizedServices.map((s) => ({
             ...s,
             imageUrl: s.imageUrl && s.imageUrl.startsWith('data:') ? undefined : s.imageUrl,
@@ -791,52 +1064,42 @@ export async function saveBusinessToFirestore(
         }
       } catch {}
 
-      // Build slug writes so root business doc + slug mappings execute immediately without waiting on service batches
-      const slugEntries: Array<{ slug: string; type: string }> = [];
-      if (cleanSlug) slugEntries.push({ slug: cleanSlug, type: 'booking' });
-      if (cleanReviewSlug && cleanReviewSlug !== cleanSlug) {
-        slugEntries.push({ slug: cleanReviewSlug, type: 'review' });
-      }
+      const publicPayload = buildPublicBusinessPayload(cleanId, cleanConfig);
 
       const rootWritePromise = setDoc(bizRef, payloadToSave, { merge: true }).then(async () => {
-        // Ensure cleared per-day quotas replace prior keys cleanly instead of deep-merging stale keys
         if (!cleanConfig.dailyQuotaByDay || Object.keys(cleanConfig.dailyQuotaByDay).length === 0) {
           await updateDoc(bizRef, { 'config.dailyQuotaByDay': {} }).catch(() => {});
         }
       });
 
-      const slugWritesPromise = Promise.allSettled(
+      const pubWritePromise = setDoc(pubRef, publicPayload, { merge: true }).then(async () => {
+        if (!cleanConfig.dailyQuotaByDay || Object.keys(cleanConfig.dailyQuotaByDay).length === 0) {
+          await updateDoc(pubRef, { 'config.dailyQuotaByDay': {} }).catch(() => {});
+        }
+      });
+
+      // Strictly require EVERY slug write to succeed — never mask slug write failure in Promise.allSettled!
+      const slugWritesPromise = Promise.all(
         slugEntries.map((entry) => {
           const slugRef = doc(db, 'slugs', entry.slug);
           return setDoc(
             slugRef,
-            {
+            cleanFirestoreData({
               slug: entry.slug,
               businessId: cleanId,
               businessName: cleanConfig.name,
               type: entry.type,
               updatedAt: now
-            },
+            }),
             { merge: true }
           );
         })
       );
 
-      // Persist services & medications subcollections concurrently without blocking root config & mode flags
+      // Persist services & medications subcollections without unnecessary unconditional reads
       const subcollectionPromise = (async () => {
         try {
           const batch = writeBatch(db);
-          const activeServiceIds = new Set(sanitizedServices.map((s) => s.id));
-
-          try {
-            const existingSubSnap = await getDocs(collection(db, 'businesses', cleanId, 'services'));
-            existingSubSnap.forEach((docSnap) => {
-              if (!activeServiceIds.has(docSnap.id)) {
-                batch.delete(docSnap.ref);
-              }
-            });
-          } catch {}
-
           for (const svc of sanitizedServices) {
             if (svc.id) {
               const svcRef = doc(db, 'businesses', cleanId, 'services', svc.id);
@@ -855,40 +1118,131 @@ export async function saveBusinessToFirestore(
         }
       })();
 
-      await Promise.all([rootWritePromise, slugWritesPromise]);
-      // Allow subcollection batch up to 2s extra if still running, without failing the root save
+      await Promise.all([rootWritePromise, pubWritePromise, slugWritesPromise]);
       await Promise.race([
         subcollectionPromise,
         new Promise<void>((resolve) => setTimeout(resolve, 2000))
       ]);
 
       console.log(
-        `[FIRESTORE SUCCESS] Business "${cleanConfig.name}" (${cleanId}) saved (useSpecificTimeBooking=${cleanConfig.useSpecificTimeBooking !== false}) with ${sanitizedServices.length} services and slug "${cleanSlug}".`
+        `[FIRESTORE SUCCESS] Business "${cleanConfig.name}" (${cleanId}) published to businesses, publicBusinesses, and slugs "${cleanSlug}".`
       );
-      return true;
+      return { success: true };
     } catch (err: any) {
-      if (
-        err?.code === 'resource-exhausted' ||
-        err?.message?.includes('Quota limit exceeded') ||
-        err?.message?.includes('resource-exhausted')
-      ) {
+      const quotaKind = classifyQuotaError(err);
+      if (quotaKind) {
         markQuotaExhausted();
-      } else {
-        console.error('[FIRESTORE SAVE ERROR]', err);
+        return {
+          success: false,
+          errorCode: 'resource-exhausted',
+          errorMessage: err?.message || 'Cuota de Firestore agotada temporalmente.'
+        };
       }
-      return false;
+      if (err?.code === 'permission-denied') {
+        return {
+          success: false,
+          errorCode: 'permission-denied',
+          errorMessage: err?.message || 'Permiso denegado al publicar el enlace en la nube.'
+        };
+      }
+      console.error('[FIRESTORE SAVE ERROR]', err);
+      return {
+        success: false,
+        errorCode: 'unknown',
+        errorMessage: err?.message || 'Error al guardar en la nube.'
+      };
     }
   };
 
-  // 9-second timeout race to prevent UI freeze under unstable networks
-  const timeoutPromise = new Promise<boolean>((resolve) => {
+  const timeoutPromise = new Promise<FirestoreSaveResult>((resolve) => {
     setTimeout(() => {
       console.warn('[FIRESTORE SAVE TIMEOUT] Remote Firestore save exceeded 9000ms');
-      resolve(false);
+      resolve({
+        success: false,
+        errorCode: 'timeout',
+        errorMessage: 'Tiempo de espera agotado al sincronizar con la nube.'
+      });
     }, 9000);
   });
 
   return Promise.race([executeSave(), timeoutPromise]);
+}
+
+/**
+ * Persists business configuration, services, medications, public projection, and slug mapping to Firestore.
+ */
+export async function saveBusinessToFirestore(
+  businessId: string,
+  config: SalonConfig,
+  appointments?: Appointment[],
+  pets?: Pet[]
+): Promise<boolean> {
+  const res = await saveBusinessToFirestoreWithResult(businessId, config, appointments, pets);
+  return res.success;
+}
+
+/**
+ * Verifies remotely whether both slugs/{slug} and publicBusinesses/{businessId} exist and match this businessId.
+ */
+export async function verifyPublicLinkInFirestore(
+  businessId: string,
+  slug: string
+): Promise<PublicLinkVerificationResult> {
+  const cleanId = String(businessId || '').trim();
+  const cleanSlug = extractSlugOnly(slug) || cleanSlugInput(slug) || String(slug || '').trim();
+  if (!cleanId || !cleanSlug) {
+    return { status: 'missing_slug', slug: cleanSlug, hasPublicDoc: false, hasSlugDoc: false };
+  }
+  if (isReadQuotaExhausted()) {
+    return { status: 'quota_exceeded', slug: cleanSlug };
+  }
+
+  try {
+    const [slugSnap, pubSnap] = await Promise.all([
+      getDoc(doc(db, 'slugs', cleanSlug)),
+      getDoc(doc(db, 'publicBusinesses', cleanId))
+    ]);
+
+    const slugData = slugSnap.exists() ? slugSnap.data() : null;
+    const hasSlugDoc = Boolean(slugData && slugData.businessId === cleanId);
+    const hasConflict = Boolean(slugData && slugData.businessId && slugData.businessId !== cleanId);
+    const hasPublicDoc = pubSnap.exists();
+
+    if (hasConflict) {
+      return {
+        status: 'conflict',
+        slug: cleanSlug,
+        conflictBusinessName: slugData?.businessName || 'Otro negocio',
+        hasPublicDoc,
+        hasSlugDoc: false
+      };
+    }
+
+    if (!hasSlugDoc) {
+      return { status: 'missing_slug', slug: cleanSlug, hasPublicDoc, hasSlugDoc: false };
+    }
+    if (!hasPublicDoc) {
+      return { status: 'missing_business', slug: cleanSlug, hasPublicDoc: false, hasSlugDoc: true };
+    }
+
+    return { status: 'published', slug: cleanSlug, hasPublicDoc: true, hasSlugDoc: true };
+  } catch (err: any) {
+    recordReadFailure(err);
+    if (getLastFirestoreReadErrorKind() === 'quota-exceeded') {
+      return { status: 'quota_exceeded', slug: cleanSlug };
+    }
+    return { status: 'error', slug: cleanSlug };
+  }
+}
+
+/**
+ * Re-publishes a missing or incomplete business + public projection + slug mapping in Firestore.
+ */
+export async function repairPublicBusinessInFirestore(
+  businessId: string,
+  config: SalonConfig
+): Promise<FirestoreSaveResult> {
+  return saveBusinessToFirestoreWithResult(businessId, config);
 }
 
 /**
@@ -912,7 +1266,7 @@ export async function deleteServiceFromFirestore(businessId: string, serviceId: 
  */
 export async function getBusinessFromFirestore(
   slugOrId: string,
-  options?: { summaryOnly?: boolean }
+  options?: { summaryOnly?: boolean; publicOnly?: boolean; forceFresh?: boolean }
 ): Promise<{
   businessId: string;
   firestoreDocId?: string;
@@ -925,8 +1279,11 @@ export async function getBusinessFromFirestore(
   if (!slugOrId) return null;
 
   const raw = slugOrId.trim();
-  const clean = cleanSlugInput(raw) || raw;
+  const candidates = buildPublicSlugCandidates(raw);
+  const clean = candidates[1] || cleanSlugInput(raw) || raw;
   const summaryOnly = Boolean(options?.summaryOnly);
+  const publicOnly = options?.publicOnly !== false && summaryOnly ? true : Boolean(options?.publicOnly);
+  const forceFresh = Boolean(options?.forceFresh);
   resetLastFirestoreReadErrorKind();
 
   const pickNewestDoc = (docs: QuerySnapshot<DocumentData>['docs']) => {
@@ -940,140 +1297,251 @@ export async function getBusinessFromFirestore(
   const performLookup = async () => {
     try {
       let targetBizId = '';
+      let cachedPublicSnap: DocumentSnapshot<DocumentData> | null = null;
       let cachedBizSnap: DocumentSnapshot<DocumentData> | null = null;
 
-      // Strategy 0: Direct business ID lookup in businesses collection
-      try {
-        const directRawBizSnap = await getDocFresh(doc(db, 'businesses', raw));
-        if (directRawBizSnap.exists()) {
-          targetBizId = raw;
-          cachedBizSnap = directRawBizSnap;
-        }
-      } catch {}
-
-      // Strategy 1: Check direct slug mapping (O(1))
-      if (!targetBizId) {
+      // Strategy 1: O(1) lookup via slugs/{candidate} (single direct read per candidate; first hit stops)
+      for (const candidate of candidates) {
         try {
-          const slugSnap = await getDocFresh(doc(db, 'slugs', clean));
+          const slugSnap = await getDocFresh(doc(db, 'slugs', candidate), forceFresh);
           if (slugSnap.exists()) {
-            targetBizId = slugSnap.data()?.businessId || '';
-          } else if (clean !== raw) {
-            const rawSlugSnap = await getDocFresh(doc(db, 'slugs', raw));
-            if (rawSlugSnap.exists()) {
-              targetBizId = rawSlugSnap.data()?.businessId || '';
+            const foundBizId = slugSnap.data()?.businessId || '';
+            if (foundBizId) {
+              targetBizId = foundBizId;
+              break;
             }
           }
-        } catch {}
+        } catch (err) {
+          recordReadFailure(err);
+          if (isReadQuotaExhausted()) return null;
+        }
       }
 
-      // Strategy 2: If not found, check businesses collection with clean
-      if (!targetBizId && clean !== raw) {
-        try {
-          const directCleanBizSnap = await getDocFresh(doc(db, 'businesses', clean));
-          if (directCleanBizSnap.exists()) {
-            targetBizId = clean;
-            cachedBizSnap = directCleanBizSnap;
-          }
-        } catch {}
-      }
-
-      // Strategy 3: Query by root bookingSlug, config.bookingSlug, root reviewSlug, or config.reviewSlug
+      // Strategy 2: Direct publicBusinesses/{raw|clean} or businesses/{raw|clean} when ID looks like a businessId
       if (!targetBizId) {
-        try {
-          const snapSlug = await getDocsFresh(query(collection(db, 'businesses'), where('bookingSlug', '==', clean)));
-          if (!snapSlug.empty) {
-            const best = pickNewestDoc(snapSlug.docs);
-            targetBizId = best.id;
-            cachedBizSnap = best;
-          } else {
-            const snapNestedSlug = await getDocsFresh(
-              query(collection(db, 'businesses'), where('config.bookingSlug', '==', clean))
+        const directCandidates = Array.from(new Set([raw, clean].filter(Boolean)));
+        for (const candidate of directCandidates) {
+          if (publicOnly) {
+            try {
+              const pubSnap = await getDocFresh(doc(db, 'publicBusinesses', candidate), forceFresh);
+              if (pubSnap.exists()) {
+                targetBizId = pubSnap.data()?.businessId || candidate;
+                cachedPublicSnap = pubSnap;
+                break;
+              }
+            } catch (err) {
+              recordReadFailure(err);
+              if (isReadQuotaExhausted()) return null;
+            }
+          }
+          try {
+            const directBizSnap = await getDocFresh(doc(db, 'businesses', candidate), forceFresh);
+            if (directBizSnap.exists()) {
+              targetBizId = directBizSnap.data()?.businessId || candidate;
+              cachedBizSnap = directBizSnap;
+              break;
+            }
+          } catch (err) {
+            recordReadFailure(err);
+            if (isReadQuotaExhausted()) return null;
+          }
+        }
+      }
+
+      // Strategy 3: Fallback query by bookingSlug / reviewSlug / config.bookingSlug / config.reviewSlug for legacy accounts without slugs/{slug}
+      if (!targetBizId) {
+        const querySlugList = Array.from(new Set([clean, slugify(raw), raw].filter(Boolean)));
+        for (const slugCand of querySlugList) {
+          try {
+            const pubSlugSnap = await getDocsFresh(
+              query(collection(db, 'publicBusinesses'), where('bookingSlug', '==', slugCand), limit(3)),
+              forceFresh
             );
-            if (!snapNestedSlug.empty) {
-              const best = pickNewestDoc(snapNestedSlug.docs);
+            if (!pubSlugSnap.empty) {
+              const best = pickNewestDoc(pubSlugSnap.docs);
+              targetBizId = best.data()?.businessId || best.id;
+              cachedPublicSnap = best;
+              break;
+            }
+          } catch (err) {
+            recordReadFailure(err);
+            if (isReadQuotaExhausted()) return null;
+          }
+        }
+      }
+
+      if (!targetBizId) {
+        const queryFields: Array<[string, string]> = [];
+        for (const slugCand of Array.from(new Set([clean, slugify(raw), raw].filter(Boolean)))) {
+          queryFields.push(['bookingSlug', slugCand], ['config.bookingSlug', slugCand], ['reviewSlug', slugCand], ['config.reviewSlug', slugCand]);
+        }
+        for (const [field, value] of queryFields) {
+          if (targetBizId) break;
+          try {
+            const qSnap = await getDocsFresh(
+              query(collection(db, 'businesses'), where(field, '==', value), limit(3)),
+              forceFresh
+            );
+            if (!qSnap.empty) {
+              const best = pickNewestDoc(qSnap.docs);
               targetBizId = best.id;
               cachedBizSnap = best;
-            } else {
-              const snapReviewSlug = await getDocsFresh(
-                query(collection(db, 'businesses'), where('reviewSlug', '==', clean))
-              );
-              if (!snapReviewSlug.empty) {
-                const best = pickNewestDoc(snapReviewSlug.docs);
-                targetBizId = best.id;
-                cachedBizSnap = best;
-              } else {
-                const snapNestedReviewSlug = await getDocsFresh(
-                  query(collection(db, 'businesses'), where('config.reviewSlug', '==', clean))
-                );
-                if (!snapNestedReviewSlug.empty) {
-                  const best = pickNewestDoc(snapNestedReviewSlug.docs);
-                  targetBizId = best.id;
-                  cachedBizSnap = best;
-                } else if (clean !== raw) {
-                  const snapRawSlug = await getDocsFresh(
-                    query(collection(db, 'businesses'), where('bookingSlug', '==', raw))
-                  );
-                  if (!snapRawSlug.empty) {
-                    const best = pickNewestDoc(snapRawSlug.docs);
-                    targetBizId = best.id;
-                    cachedBizSnap = best;
-                  }
-                }
-              }
+              break;
             }
+          } catch (err) {
+            recordReadFailure(err);
+            if (isReadQuotaExhausted()) return null;
           }
-        } catch {}
+        }
       }
 
-      // Strategy 4: Query by businessId or config.id field
+      // Strategy 4: Query by businessId or config.id if still unresolved
       if (!targetBizId) {
         try {
-          const snapBizId = await getDocsFresh(query(collection(db, 'businesses'), where('businessId', '==', raw)));
+          const snapBizId = await getDocsFresh(
+            query(collection(db, 'businesses'), where('businessId', '==', raw), limit(3)),
+            forceFresh
+          );
           if (!snapBizId.empty) {
             const best = pickNewestDoc(snapBizId.docs);
             targetBizId = best.id;
             cachedBizSnap = best;
           } else {
-            const snapCfgId = await getDocsFresh(query(collection(db, 'businesses'), where('config.id', '==', raw)));
+            const snapCfgId = await getDocsFresh(
+              query(collection(db, 'businesses'), where('config.id', '==', raw), limit(3)),
+              forceFresh
+            );
             if (!snapCfgId.empty) {
               const best = pickNewestDoc(snapCfgId.docs);
               targetBizId = best.id;
               cachedBizSnap = best;
             }
           }
-        } catch {}
+        } catch (err) {
+          recordReadFailure(err);
+        }
       }
 
       if (!targetBizId) {
         return null;
       }
 
-      // Ensure we have the business root document (and fall back to querying businessId/config.id if doc.id !== businessId)
+      // Public-first hydration path (uses publicBusinesses + occupancy + reviews; ZERO reads of pets or sales!)
+      if (publicOnly && !cachedPublicSnap) {
+        try {
+          const pubSnap = await getDocFresh(doc(db, 'publicBusinesses', targetBizId), forceFresh);
+          if (pubSnap.exists()) {
+            cachedPublicSnap = pubSnap;
+          }
+        } catch (err) {
+          recordReadFailure(err);
+        }
+      }
+
+      if (publicOnly && cachedPublicSnap && cachedPublicSnap.exists()) {
+        const pubData = cachedPublicSnap.data() as PublicBusinessDoc;
+        const resolvedBizId = pubData.businessId || targetBizId;
+        const resolvedCurrency = pubData.config?.currency || pubData.currency || 'USD';
+        const resolvedUpdatedAt = pubData.config?.updatedAt || pubData.updatedAt;
+
+        const baseServices = (Array.isArray(pubData.config?.services) && pubData.config.services.length > 0
+          ? pubData.config.services
+          : Array.isArray(pubData.services)
+          ? pubData.services
+          : []
+        ).filter((s) => s && s.id && s.active !== false);
+
+        if (summaryOnly) {
+          const summaryConfig = sanitizePublicConfig(
+            {
+              ...pubData.config,
+              id: resolvedBizId,
+              currency: resolvedCurrency,
+              services: baseServices,
+              updatedAt: resolvedUpdatedAt
+            },
+            resolvedBizId
+          );
+
+          return {
+            businessId: resolvedBizId,
+            firestoreDocId: targetBizId,
+            config: summaryConfig,
+            services: summaryConfig.services,
+            appointments: [],
+            pets: [],
+            updatedAt: resolvedUpdatedAt
+          };
+        }
+
+        const [occRes, revRes] = await Promise.allSettled([
+          getDocsFresh(query(collection(db, 'publicBusinesses', resolvedBizId, 'occupancy'), limit(60)), forceFresh),
+          getDocsFresh(query(collection(db, 'businesses', resolvedBizId, 'reviews'), limit(50)), forceFresh)
+        ]);
+
+        const sanitizedAppointments: Appointment[] = [];
+        if (occRes.status === 'fulfilled' && !occRes.value.empty) {
+          occRes.value.forEach((d) => {
+            const occ = d.data() as PublicOccupancyDoc;
+            for (const slot of occ?.slots || []) {
+              if (slot?.id) {
+                sanitizedAppointments.push(sanitizePublicAppointment(slot as any, resolvedBizId));
+              }
+            }
+          });
+        }
+
+        const subReviews: ClientReview[] = [];
+        if (revRes.status === 'fulfilled' && !revRes.value.empty) {
+          revRes.value.forEach((d) => {
+            const r = d.data() as ClientReview;
+            subReviews.push(sanitizePublicReview({ ...r, id: r?.id || d.id }));
+          });
+        }
+
+        const safeConfig = sanitizePublicConfig(
+          {
+            ...pubData.config,
+            id: resolvedBizId,
+            currency: resolvedCurrency,
+            services: baseServices,
+            reviews: normalizeAndMergeReviews(resolvedBizId, pubData.config?.reviews, subReviews),
+            updatedAt: resolvedUpdatedAt
+          },
+          resolvedBizId
+        );
+
+        return {
+          businessId: resolvedBizId,
+          firestoreDocId: targetBizId,
+          config: safeConfig,
+          services: safeConfig.services,
+          appointments: sanitizedAppointments,
+          pets: [],
+          updatedAt: resolvedUpdatedAt
+        };
+      }
+
+      // Legacy / Owner root document hydration path
       if (!cachedBizSnap) {
         try {
-          const directSnap = await getDocFresh(doc(db, 'businesses', targetBizId));
+          const directSnap = await getDocFresh(doc(db, 'businesses', targetBizId), forceFresh);
           if (directSnap.exists()) {
             cachedBizSnap = directSnap;
           } else {
             const byBizId = await getDocsFresh(
-              query(collection(db, 'businesses'), where('businessId', '==', targetBizId))
+              query(collection(db, 'businesses'), where('businessId', '==', targetBizId), limit(3)),
+              forceFresh
             );
             if (!byBizId.empty) {
               const best = pickNewestDoc(byBizId.docs);
               targetBizId = best.id;
               cachedBizSnap = best;
-            } else {
-              const byCfgId = await getDocsFresh(
-                query(collection(db, 'businesses'), where('config.id', '==', targetBizId))
-              );
-              if (!byCfgId.empty) {
-                const best = pickNewestDoc(byCfgId.docs);
-                targetBizId = best.id;
-                cachedBizSnap = best;
-              }
             }
           }
-        } catch {}
+        } catch (err) {
+          recordReadFailure(err);
+        }
       }
 
       if (!cachedBizSnap || !cachedBizSnap.exists()) {
@@ -1093,7 +1561,7 @@ export async function getBusinessFromFirestore(
           : []
         ).filter((s) => s && s.id && s.active !== false);
 
-        const summaryConfig: SalonConfig = {
+        const rawSummaryConfig: SalonConfig = {
           ...b.config,
           id: resolvedBizId,
           currency: resolvedCurrency,
@@ -1105,7 +1573,7 @@ export async function getBusinessFromFirestore(
         return {
           businessId: resolvedBizId,
           firestoreDocId: targetBizId,
-          config: summaryConfig,
+          config: publicOnly ? sanitizePublicConfig(rawSummaryConfig, resolvedBizId) : rawSummaryConfig,
           services: rootServices,
           appointments: [],
           pets: [],
@@ -1113,17 +1581,86 @@ export async function getBusinessFromFirestore(
         };
       }
 
-      // Retrieve subcollections in parallel only when full profile is requested
+      // Public fallback for unmigrated legacy accounts: skip pets & sales completely, sanitize PII
+      if (publicOnly) {
+        const [subServicesRes, subAptsRes, subReviewsRes] = await Promise.allSettled([
+          getDocsFresh(collection(db, 'businesses', targetBizId, 'services'), forceFresh),
+          getDocsFresh(query(collection(db, 'businesses', targetBizId, 'appointments'), limit(120)), forceFresh),
+          getDocsFresh(query(collection(db, 'businesses', targetBizId, 'reviews'), limit(50)), forceFresh)
+        ]);
+
+        let rawServices: SalonService[] = [];
+        if (subServicesRes.status === 'fulfilled' && !subServicesRes.value.empty) {
+          subServicesRes.value.forEach((d) => rawServices.push(d.data() as SalonService));
+        }
+        const rootServices = Array.isArray(b.config?.services) && b.config.services.length > 0
+          ? b.config.services
+          : (Array.isArray(b.services) ? b.services : []);
+        if (rawServices.length === 0) rawServices = rootServices;
+
+        const svcMap = new Map<string, SalonService>();
+        for (const svc of [...rawServices, ...rootServices]) {
+          if (svc && svc.id && svc.active !== false && !svcMap.has(svc.id)) {
+            svcMap.set(svc.id, {
+              ...svc,
+              imageUrl: svc.imageUrl?.trim() || undefined,
+              galleryUrls: Array.isArray(svc.galleryUrls) ? svc.galleryUrls.filter(Boolean).slice(0, 4) : undefined
+            });
+          }
+        }
+        const services = Array.from(svcMap.values());
+
+        const subApts: Appointment[] = [];
+        if (subAptsRes.status === 'fulfilled' && !subAptsRes.value.empty) {
+          subAptsRes.value.forEach((d) => {
+            const apt = d.data() as Appointment;
+            if (apt?.id) subApts.push(apt);
+          });
+        }
+        const appointments = mergeAppointments(b.appointments || [], subApts).map((a) =>
+          sanitizePublicAppointment(a, resolvedBizId)
+        );
+
+        const subReviews: ClientReview[] = [];
+        if (subReviewsRes.status === 'fulfilled' && !subReviewsRes.value.empty) {
+          subReviewsRes.value.forEach((d) => {
+            const r = d.data() as ClientReview;
+            subReviews.push(sanitizePublicReview({ ...r, id: r?.id || d.id }));
+          });
+        }
+
+        const safeConfig = sanitizePublicConfig(
+          {
+            ...b.config,
+            id: resolvedBizId,
+            currency: resolvedCurrency,
+            services,
+            reviews: normalizeAndMergeReviews(resolvedBizId, b.config?.reviews, subReviews),
+            updatedAt: resolvedUpdatedAt
+          },
+          resolvedBizId
+        );
+
+        return {
+          businessId: resolvedBizId,
+          firestoreDocId: targetBizId,
+          config: safeConfig,
+          services,
+          appointments,
+          pets: [],
+          updatedAt: resolvedUpdatedAt
+        };
+      }
+
+      // Full owner hydration path
       const [subServicesRes, subAptsRes, subPetsRes, subReviewsRes] = await Promise.allSettled([
-        getDocsFresh(collection(db, 'businesses', targetBizId, 'services')),
-        getDocsFresh(collection(db, 'businesses', targetBizId, 'appointments')),
-        getDocsFresh(collection(db, 'businesses', targetBizId, 'pets')),
-        getDocsFresh(collection(db, 'businesses', targetBizId, 'reviews'))
+        getDocsFresh(collection(db, 'businesses', targetBizId, 'services'), forceFresh),
+        getDocsFresh(collection(db, 'businesses', targetBizId, 'appointments'), forceFresh),
+        getDocsFresh(collection(db, 'businesses', targetBizId, 'pets'), forceFresh),
+        getDocsFresh(collection(db, 'businesses', targetBizId, 'reviews'), forceFresh)
       ]);
 
       let rawServices: SalonService[] = [];
-
-      // 1. Read from modular subcollection
       if (subServicesRes.status === 'fulfilled' && !subServicesRes.value.empty) {
         const subList: SalonService[] = [];
         subServicesRes.value.forEach((d) => {
@@ -1134,7 +1671,6 @@ export async function getBusinessFromFirestore(
         }
       }
 
-      // 2. Combine with root document services to guarantee no services or photos are missed
       const rootServices = Array.isArray(b.config?.services) && b.config.services.length > 0
         ? b.config.services
         : (Array.isArray(b.services) ? b.services : []);
@@ -1168,7 +1704,6 @@ export async function getBusinessFromFirestore(
       }
       const services: SalonService[] = Array.from(svcMap.values());
 
-      // Merge appointments from subcollection + root doc
       let appointments = b.appointments || [];
       if (subAptsRes.status === 'fulfilled' && !subAptsRes.value.empty) {
         const aptsMap = new Map<string, Appointment>();
@@ -1183,7 +1718,6 @@ export async function getBusinessFromFirestore(
         appointments.sort((x, y) => (y.createdAt || y.id || '').localeCompare(x.createdAt || x.id || ''));
       }
 
-      // Merge pets from subcollection + root doc
       let pets = b.pets || [];
       if (subPetsRes.status === 'fulfilled' && !subPetsRes.value.empty) {
         const petsMap = new Map<string, Pet>();
@@ -1197,7 +1731,6 @@ export async function getBusinessFromFirestore(
         pets = Array.from(petsMap.values());
       }
 
-      // Merge ALL reviews from subcollection + parent config.reviews with strict businessId isolation & dedup
       const subReviews: ClientReview[] = [];
       if (subReviewsRes.status === 'fulfilled' && !subReviewsRes.value.empty) {
         subReviewsRes.value.forEach((d) => {
@@ -1205,15 +1738,16 @@ export async function getBusinessFromFirestore(
         });
       }
 
-      // Also check secondary reviews subcollection if legacy doc.id differs from b.businessId
       const extraReviews: ClientReview[] = [];
       if (resolvedBizId && resolvedBizId !== targetBizId) {
         try {
-          const altRevSnap = await getDocsFresh(collection(db, 'businesses', resolvedBizId, 'reviews'));
+          const altRevSnap = await getDocsFresh(collection(db, 'businesses', resolvedBizId, 'reviews'), forceFresh);
           altRevSnap.forEach((d) => {
             extraReviews.push({ ...(d.data() as ClientReview), id: (d.data() as ClientReview)?.id || d.id });
           });
-        } catch {}
+        } catch (err) {
+          recordReadFailure(err);
+        }
       }
 
       const reviews = normalizeAndMergeReviews(resolvedBizId, b.config?.reviews, subReviews, extraReviews);
@@ -1244,7 +1778,7 @@ export async function getBusinessFromFirestore(
   };
 
   try {
-    const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000));
+    const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 6500));
     return await Promise.race([performLookup(), timeoutPromise]);
   } catch (err) {
     recordReadFailure(err);
@@ -1417,9 +1951,11 @@ export async function addAppointmentToFirestoreWithResult(
     } catch {}
 
     const txOutcome = await runTransaction(db, async (tx) => {
+      const pubOccRef = doc(db, 'publicBusinesses', businessId, 'occupancy', dateKey);
       const bizSnap = await tx.get(bizRef);
       const aptSnap = await tx.get(aptRef);
       const quotaSnap = await tx.get(quotaRef);
+      const pubOccSnap = await tx.get(pubOccRef);
 
       const bizData = bizSnap.exists() ? (bizSnap.data() as FirestoreBusinessData) : null;
       const bizConfig = bizData?.config;
@@ -1440,7 +1976,7 @@ export async function addAppointmentToFirestoreWithResult(
           };
         }
 
-        // Compute fallback from parent doc appointments too if dailyQuotas doc doesn't exist yet
+        // Compute fallback from parent doc / occupancy doc if dailyQuotas doc doesn't exist yet
         let baselineCount = seededActiveCount;
         if (bizData && Array.isArray(bizData.appointments)) {
           const parentCount = bizData.appointments.filter((a) => {
@@ -1449,6 +1985,9 @@ export async function addAppointmentToFirestoreWithResult(
             return aKey === dateKey || (!aKey && isDateMatching(a.date, appointment.date));
           }).length;
           baselineCount = Math.max(baselineCount, parentCount);
+        }
+        if (pubOccSnap.exists()) {
+          baselineCount = Math.max(baselineCount, Number(pubOccSnap.data()?.count ?? 0));
         }
 
         const currentCount = quotaSnap.exists()
@@ -1477,6 +2016,30 @@ export async function addAppointmentToFirestoreWithResult(
       }
 
       tx.set(aptRef, cleanFirestoreData(appointmentPayload), { merge: true });
+
+      // Maintain public non-PII occupancy summary for public booking slot/quota availability
+      const existingOccSlots: PublicSlotSummary[] = pubOccSnap.exists()
+        ? ((pubOccSnap.data()?.slots as PublicSlotSummary[]) || [])
+        : [];
+      const nextSlot = toPublicSlotSummary(appointmentPayload, businessId);
+      const occMap = new Map<string, PublicSlotSummary>();
+      for (const s of existingOccSlots) {
+        if (s?.id) occMap.set(s.id, s);
+      }
+      occMap.set(nextSlot.id, nextSlot);
+      const mergedOccSlots = Array.from(occMap.values());
+      const activeOccCount = mergedOccSlots.filter((s) => isAppointmentConsumingQuota(s)).length;
+
+      tx.set(
+        pubOccRef,
+        cleanFirestoreData({
+          dateKey,
+          count: activeOccCount,
+          slots: mergedOccSlots,
+          updatedAt: now
+        }),
+        { merge: true }
+      );
 
       if (materializedPet) {
         const petRef = doc(db, 'businesses', businessId, 'pets', materializedPet.id);
@@ -1684,7 +2247,87 @@ export function subscribeToBusinessConfig(
 }
 
 /**
- * Updates an appointment in Firestore (both subcollection and parent doc).
+ * Real-time listener for sanitized public business configuration on /publicBusinesses/{businessId}.
+ */
+export function subscribeToPublicBusinessConfig(
+  businessId: string,
+  onUpdate: (config: SalonConfig, updatedAt?: string) => void
+): () => void {
+  if (!businessId) return () => {};
+  const path = `publicBusinesses/${businessId}`;
+  try {
+    const pubRef = doc(db, 'publicBusinesses', businessId);
+    return onSnapshot(
+      pubRef,
+      (snapshot) => {
+        if (!snapshot.exists()) return;
+        const data = snapshot.data() as PublicBusinessDoc;
+        if (!data?.config) return;
+        const resolvedId = data.businessId || data.config.id || businessId;
+        const resolvedUpdatedAt = data.config.updatedAt || data.updatedAt;
+        onUpdate(
+          sanitizePublicConfig(
+            {
+              ...data.config,
+              id: resolvedId,
+              currency: data.config.currency || data.currency || 'USD',
+              updatedAt: resolvedUpdatedAt
+            },
+            resolvedId
+          ),
+          resolvedUpdatedAt
+        );
+      },
+      (err) => {
+        const quotaKind = classifyQuotaError(err);
+        if (quotaKind === 'read' || quotaKind === 'unknown') {
+          markReadQuotaExhausted();
+        }
+        logFirestoreError(err, OperationType.GET, path);
+      }
+    );
+  } catch (err) {
+    console.warn('[FIRESTORE SUBSCRIBE PUBLIC CONFIG ERROR]', err);
+    return () => {};
+  }
+}
+
+/**
+ * Real-time listener for non-PII public occupancy slots on /publicBusinesses/{businessId}/occupancy.
+ */
+export function subscribeToPublicOccupancy(
+  businessId: string,
+  onUpdate: (appointments: Appointment[]) => void
+): () => void {
+  if (!businessId) return () => {};
+  try {
+    const occCol = collection(db, 'publicBusinesses', businessId, 'occupancy');
+    return onSnapshot(
+      occCol,
+      (snapshot) => {
+        const list: Appointment[] = [];
+        snapshot.forEach((d) => {
+          const occ = d.data() as PublicOccupancyDoc;
+          for (const slot of occ?.slots || []) {
+            if (slot?.id) {
+              list.push(sanitizePublicAppointment(slot as any, businessId));
+            }
+          }
+        });
+        onUpdate(list);
+      },
+      (err) => {
+        console.warn('[FIRESTORE PUBLIC OCCUPANCY LISTENER WARN]', err);
+      }
+    );
+  } catch (err) {
+    console.warn('[FIRESTORE SUBSCRIBE PUBLIC OCCUPANCY ERROR]', err);
+    return () => {};
+  }
+}
+
+/**
+ * Updates an appointment in Firestore (both subcollection and parent doc) and syncs public occupancy.
  */
 export async function updateAppointmentInFirestore(
   businessId: string,
@@ -1706,18 +2349,50 @@ export async function updateAppointmentInFirestore(
       const mergedApt: Partial<Appointment> = { ...(prevApt || {}), ...fullPatch };
       const dateKey = toCalendarDateKey(mergedApt.date);
 
-      if (dateKey && (patch.status !== undefined || patch.statusLabel !== undefined)) {
+      let quotaSnap: DocumentSnapshot<DocumentData> | null = null;
+      let pubOccSnap: DocumentSnapshot<DocumentData> | null = null;
+      const quotaRef = dateKey ? doc(db, 'businesses', businessId, 'dailyQuotas', dateKey) : null;
+      const pubOccRef = dateKey ? doc(db, 'publicBusinesses', businessId, 'occupancy', dateKey) : null;
+
+      if (quotaRef && (patch.status !== undefined || patch.statusLabel !== undefined)) {
+        quotaSnap = await tx.get(quotaRef);
+      }
+      if (pubOccRef) {
+        pubOccSnap = await tx.get(pubOccRef);
+      }
+
+      if (dateKey && quotaRef && (patch.status !== undefined || patch.statusLabel !== undefined)) {
         const wasConsuming = prevApt ? isAppointmentConsumingQuota(prevApt) : true;
         const nowConsuming = isAppointmentConsumingQuota(mergedApt);
-        if (wasConsuming !== nowConsuming) {
-          const quotaRef = doc(db, 'businesses', businessId, 'dailyQuotas', dateKey);
-          const quotaSnap = await tx.get(quotaRef);
-          if (quotaSnap.exists()) {
-            const currentCount = Math.max(0, Number(quotaSnap.data()?.count ?? 0));
-            const nextCount = nowConsuming ? currentCount + 1 : Math.max(0, currentCount - 1);
-            tx.set(quotaRef, cleanFirestoreData({ dateKey, count: nextCount, updatedAt: now }), { merge: true });
-          }
+        if (wasConsuming !== nowConsuming && quotaSnap && quotaSnap.exists()) {
+          const currentCount = Math.max(0, Number(quotaSnap.data()?.count ?? 0));
+          const nextCount = nowConsuming ? currentCount + 1 : Math.max(0, currentCount - 1);
+          tx.set(quotaRef, cleanFirestoreData({ dateKey, count: nextCount, updatedAt: now }), { merge: true });
         }
+      }
+
+      if (dateKey && pubOccRef) {
+        const existingSlots: PublicSlotSummary[] = pubOccSnap && pubOccSnap.exists()
+          ? ((pubOccSnap.data()?.slots as PublicSlotSummary[]) || [])
+          : [];
+        const updatedSlot = toPublicSlotSummary(mergedApt as Appointment, businessId);
+        const occMap = new Map<string, PublicSlotSummary>();
+        for (const s of existingSlots) {
+          if (s?.id) occMap.set(s.id, s);
+        }
+        occMap.set(updatedSlot.id, updatedSlot);
+        const mergedOccSlots = Array.from(occMap.values());
+        const activeOccCount = mergedOccSlots.filter((s) => isAppointmentConsumingQuota(s)).length;
+        tx.set(
+          pubOccRef,
+          cleanFirestoreData({
+            dateKey,
+            count: activeOccCount,
+            slots: mergedOccSlots,
+            updatedAt: now
+          }),
+          { merge: true }
+        );
       }
 
       tx.set(aptRef, cleanFirestoreData(fullPatch), { merge: true });

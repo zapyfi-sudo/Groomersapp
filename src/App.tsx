@@ -31,7 +31,10 @@ import {
   subscribeToBusinessSales,
   recordSaleInFirestore,
   syncPetToBackend,
-  fetchBusinessReviews
+  fetchBusinessReviews,
+  verifyAndRepairPublicLink,
+  hasPendingCloudSync,
+  syncBusinessWithStatus
 } from './utils/api';
 import {
   AppLanguage,
@@ -56,7 +59,7 @@ import { PublicReviewPage } from './components/PublicReviewPage';
 import { NewAppointmentView } from './components/NewAppointmentView';
 import { sortPetsByAgendaDate } from './utils/petSorting';
 
-import { decodePublicProfileToken, extractSlugOnly } from './utils/slugUtils';
+import { decodePublicProfileToken, extractSlugOnly, slugify } from './utils/slugUtils';
 import {
   normalizeAndMergeReviews,
   parseTimestampMs,
@@ -298,10 +301,38 @@ export default function App() {
         }
         isDbInitialized.current = true;
 
-        // Fetch from persistent cloud database (Firestore / Server API) to ensure latest slug, appointments, and pets
+        // Fetch from persistent cloud database (Firestore / Server API) with full owner access
         const bizId = res.activeData.config?.id || res.activeData.businessId || 'biz_main';
-        fetchBusinessProfile(bizId)
+        fetchBusinessProfile(bizId, { publicOnly: false })
           .then((profile) => {
+            const localCfg = res.activeData?.config;
+            if (localCfg) {
+              const targetConfig: SalonConfig = profile?.config
+                ? {
+                    ...localCfg,
+                    ...profile.config,
+                    id: bizId,
+                    bookingSlug: profile.config.bookingSlug || localCfg.bookingSlug || slugify(localCfg.name || bizId, bizId)
+                  }
+                : {
+                    ...localCfg,
+                    id: bizId,
+                    bookingSlug: localCfg.bookingSlug || slugify(localCfg.name || bizId, bizId)
+                  };
+              const targetSlug = extractSlugOnly(targetConfig.bookingSlug) || slugify(targetConfig.name || bizId, bizId);
+              if (hasPendingCloudSync(bizId)) {
+                syncBusinessWithStatus(
+                  bizId,
+                  targetConfig,
+                  res.activeData?.pets,
+                  res.activeData?.appointments,
+                  res.activeData?.bookedRetentions,
+                  res.activeData?.sales
+                ).catch(() => {});
+              } else {
+                verifyAndRepairPublicLink(bizId, targetSlug, targetConfig).catch(() => {});
+              }
+            }
             if (profile && profile.config) {
               setSalonConfig((prev) => {
                 // Helper to detect generic placeholder default services
@@ -651,7 +682,7 @@ export default function App() {
         return;
       }
       const now = Date.now();
-      const shouldSyncFirestore = now - lastFirestoreSyncAt > 20000;
+      const shouldSyncFirestore = now - lastFirestoreSyncAt > 300000;
       if (shouldSyncFirestore) {
         lastFirestoreSyncAt = now;
       }
@@ -888,8 +919,41 @@ export default function App() {
     });
 
     // Reconcile remote cloud/server location, reviews, appointments, pets, and sales after login/switch
-    fetchBusinessProfile(targetBizId)
+    fetchBusinessProfile(targetBizId, { publicOnly: false })
       .then((profile) => {
+        const effectiveConfig: SalonConfig = profile?.config
+          ? {
+              ...normalizedConfig,
+              ...profile.config,
+              id: targetBizId,
+              bookingSlug:
+                profile.config.bookingSlug ||
+                normalizedConfig.bookingSlug ||
+                slugify(normalizedConfig.name || targetBizId, targetBizId)
+            }
+          : {
+              ...normalizedConfig,
+              id: targetBizId,
+              bookingSlug:
+                normalizedConfig.bookingSlug ||
+                slugify(normalizedConfig.name || targetBizId, targetBizId)
+            };
+        const effectiveSlug =
+          extractSlugOnly(effectiveConfig.bookingSlug) ||
+          slugify(effectiveConfig.name || targetBizId, targetBizId);
+        if (hasPendingCloudSync(targetBizId)) {
+          syncBusinessWithStatus(
+            targetBizId,
+            effectiveConfig,
+            newData.pets,
+            initialApts,
+            newData.bookedRetentions,
+            newData.sales
+          ).catch(() => {});
+        } else {
+          verifyAndRepairPublicLink(targetBizId, effectiveSlug, effectiveConfig).catch(() => {});
+        }
+
         if (!profile || !profile.config || profile.businessId !== targetBizId) return;
         setSalonConfig((prev) => {
           if ((prev.id || 'biz_main') !== targetBizId) return prev;

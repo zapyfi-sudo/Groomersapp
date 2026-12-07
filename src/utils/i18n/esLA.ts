@@ -741,7 +741,15 @@ export const esLA: Translations = {
     ratingsOpinionWordSingular: 'opinión',
     ratingsOpinionWordPlural: 'opiniones',
     ratingsReceivedListEmpty: 'No hay comentarios ni reseñas todavía.',
-    ratingsServicePrefix: 'Servicio:'
+    ratingsServicePrefix: 'Servicio:',
+    onlineVerifying: 'VERIFICANDO...',
+    onlinePendingSync: 'PENDIENTE DE SINCRONIZACIÓN',
+    onlineConflict: 'ENLACE EN CONFLICTO',
+    onlineQuotaLimited: 'VERIFICACIÓN PAUSADA',
+    retryPublishBtn: 'Publicar / Reintentar sincronización',
+    verifyingLink: 'Verificando enlace...',
+    linkSyncPendingWarning: 'No pudimos confirmar la publicación pública en la nube en este momento. Tus datos locales están a salvo; pulsa reintentar para publicarlo.',
+    reviewLinkSyncPendingWarning: 'No pudimos publicar el enlace de calificaciones en la nube. Pulsa guardar de nuevo cuando tengas conexión.'
   },
 
   managers: {
@@ -1081,7 +1089,14 @@ export const esLA: Translations = {
     errNoDailySpots: 'Ya no quedan cupos disponibles para esta fecha. Por favor elige otro día.',
     summaryArrivalOrder: 'Por orden de llegada',
     dateOnlyLabel: 'Fecha:',
-    waBookingMessageArrivalOrder: '¡Hola {salonName}! Acabo de solicitar un turno online para mi mascota {petName} el día {date} — atención por orden de llegada ({serviceName}).'
+    waBookingMessageArrivalOrder: '¡Hola {salonName}! Acabo de solicitar un turno online para mi mascota {petName} el día {date} — atención por orden de llegada ({serviceName}).',
+    quotaExceededTitle: 'Servicio temporalmente saturado',
+    quotaExceededDesc: 'En este momento la plataforma alcanzó el límite temporal de lecturas en la nube. Por favor intenta nuevamente en unos minutos.',
+    networkErrorTitle: 'Problema de conexión',
+    networkErrorDesc: 'No pudimos conectarnos con el sistema de reservas. Verifica tu conexión a internet e intenta de nuevo.',
+    permissionErrorTitle: 'Acceso público restringido temporalmente',
+    permissionErrorDesc: 'Este negocio aún no completó su publicación pública o requiere verificación del propietario.',
+    retryLoadBtn: 'Reintentar'
   },
 
   publicReview: {
@@ -1113,7 +1128,14 @@ export const esLA: Translations = {
     errMissingStars: 'Por favor selecciona cuántas estrellas otorgas al servicio.',
     errSaveFailed: 'Ocurrió un error al guardar tu calificación. Por favor intenta nuevamente.',
     errConnectionFailed: 'Error de conexión al guardar la calificación. Verifica tu internet e intenta de nuevo.',
-    recentReviewsTitle: 'Opiniones de otros clientes'
+    recentReviewsTitle: 'Opiniones de otros clientes',
+    quotaExceededTitle: 'Servicio temporalmente saturado',
+    quotaExceededDesc: 'El sistema alcanzó el límite temporal de consultas en la nube. Intenta de nuevo en unos minutos.',
+    networkErrorTitle: 'Problema de conexión',
+    networkErrorDesc: 'No pudimos cargar el perfil de calificaciones por un fallo de red. Intenta nuevamente.',
+    permissionErrorTitle: 'Enlace en verificación',
+    permissionErrorDesc: 'Este enlace aún requiere sincronización del propietario para recibir calificaciones públicas.',
+    retryLoadBtn: 'Reintentar'
   },
 
   pdf: {

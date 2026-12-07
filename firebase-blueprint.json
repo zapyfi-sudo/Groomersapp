@@ -125,12 +125,49 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["dateKey", "count"]
+    },
+    "PublicBusiness": {
+      "title": "PublicBusiness",
+      "description": "Sanitized non-PII public projection of a grooming business for public booking and rating pages",
+      "type": "object",
+      "properties": {
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "bookingSlug": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reviewSlug": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "string", "maxLength": 16 },
+        "config": { "type": "object" },
+        "services": { "type": "array" },
+        "medicationProducts": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["businessId", "name", "bookingSlug", "config"]
+    },
+    "PublicOccupancy": {
+      "title": "PublicOccupancy",
+      "description": "Non-PII daily schedule occupancy slots for public booking availability checks",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "count": { "type": "number" },
+        "slots": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["dateKey", "count"]
     }
   },
   "firestore": {
     "/businesses/{businessId}": {
       "schema": "Business",
       "description": "Collection of grooming businesses"
+    },
+    "/publicBusinesses/{businessId}": {
+      "schema": "PublicBusiness",
+      "description": "Publicly readable non-PII business configuration and catalog projection"
+    },
+    "/publicBusinesses/{businessId}/occupancy/{dateKey}": {
+      "schema": "PublicOccupancy",
+      "description": "Publicly readable non-PII schedule occupancy slots per calendar date"
     },
     "/slugs/{slug}": {
       "schema": "SlugMapping",

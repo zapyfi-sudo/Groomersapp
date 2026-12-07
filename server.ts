@@ -219,11 +219,26 @@ function extractSlug(str?: string): string {
   return parts[parts.length - 1] || '';
 }
 
+function slugifyHyphen(str?: string): string {
+  if (!str) return '';
+  return str
+    .toString()
+    .toLowerCase()
+    .trim()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 // Find business by exact businessId, config.id, bookingSlug, or name
 function findBusiness(idOrSlug: string, db: Record<string, StoredBusiness>): StoredBusiness | null {
   if (!idOrSlug) return null;
   const raw = idOrSlug.trim();
   const rawClean = cleanString(raw);
+  const rawSlugified = slugifyHyphen(raw);
   const extracted = extractSlug(raw);
   const targetClean = cleanString(extracted) || rawClean;
 
@@ -245,19 +260,21 @@ function findBusiness(idOrSlug: string, db: Record<string, StoredBusiness>): Sto
   );
   if (matchId) return matchId;
 
-  // 3. Check bookingSlug and reviewSlug (matching raw or extracted slug)
+  // 3. Check bookingSlug and reviewSlug (matching raw, cleanString, extracted, or hyphen-slugified)
   const matchSlug = all.find((b) => {
     const candidates = [b.config?.bookingSlug, b.config?.reviewSlug].filter(Boolean);
     return candidates.some((rawSlug) => {
       const cleanRawSlug = cleanString(rawSlug);
       const cleanExtracted = cleanString(extractSlug(rawSlug));
+      const slugifiedCand = slugifyHyphen(extractSlug(rawSlug) || rawSlug);
       return (
         rawSlug === raw ||
         rawSlug === extracted ||
         cleanRawSlug === rawClean ||
         cleanRawSlug === targetClean ||
         cleanExtracted === rawClean ||
-        cleanExtracted === targetClean
+        cleanExtracted === targetClean ||
+        (Boolean(rawSlugified) && Boolean(slugifiedCand) && slugifiedCand === rawSlugified)
       );
     });
   });
@@ -266,11 +283,13 @@ function findBusiness(idOrSlug: string, db: Record<string, StoredBusiness>): Sto
   // 4. Exact clean name match (exact match only, never loose substring)
   const matchName = all.find((b) => {
     const nameClean = cleanString(b.config?.name);
+    const nameSlugified = slugifyHyphen(b.config?.name);
     return (
-      nameClean &&
-      (nameClean === rawClean ||
-        nameClean === targetClean ||
-        nameClean.replace(/[-_]/g, '') === rawClean.replace(/[-_]/g, ''))
+      (nameClean &&
+        (nameClean === rawClean ||
+          nameClean === targetClean ||
+          nameClean.replace(/[-_]/g, '') === rawClean.replace(/[-_]/g, ''))) ||
+      (Boolean(nameSlugified) && Boolean(rawSlugified) && nameSlugified === rawSlugified)
     );
   });
   if (matchName) return matchName;
@@ -298,12 +317,44 @@ app.get('/api/businesses', (_req, res) => {
   res.json({ businesses: list });
 });
 
+// Slug availability check across persisted businesses
+app.get('/api/slugs/:slug/check', (req, res) => {
+  res.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+  const rawSlug = String(req.params.slug || '').trim();
+  const currentBusinessId = String(req.query.businessId || '').trim();
+  const targetClean = cleanString(extractSlug(rawSlug) || rawSlug);
+  const targetHyphen = slugifyHyphen(extractSlug(rawSlug) || rawSlug);
+
+  if (!targetClean) {
+    res.json({ available: false });
+    return;
+  }
+
+  const db = readDb();
+  for (const b of Object.values(db)) {
+    if (currentBusinessId && b.businessId === currentBusinessId) continue;
+    const candidates = [b.config?.bookingSlug, b.config?.reviewSlug].filter(Boolean);
+    const conflict = candidates.some((cand) => {
+      const cClean = cleanString(extractSlug(cand) || cand);
+      const cHyphen = slugifyHyphen(extractSlug(cand) || cand);
+      return cClean === targetClean || (Boolean(cHyphen) && cHyphen === targetHyphen);
+    });
+    if (conflict) {
+      res.json({ available: false, conflictBusinessName: b.config?.name || 'Otro negocio' });
+      return;
+    }
+  }
+
+  res.json({ available: true });
+});
+
 app.get('/api/businesses/:idOrSlug', (req, res) => {
   res.header('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.header('Pragma', 'no-cache');
   res.header('Expires', '0');
 
   const { idOrSlug } = req.params;
+  const isPublicMode = req.query.public === '1' || req.query.public === 'true';
   const db = readDb();
   const business = findBusiness(idOrSlug, db);
 
@@ -311,6 +362,7 @@ app.get('/api/businesses/:idOrSlug', (req, res) => {
   console.log(`[PUBLIC BOOKING DEBUG]
 slug received: ${idOrSlug}
 normalized slug: ${normalized}
+publicMode: ${isPublicMode}
 business lookup: searching across ${Object.keys(db).length} businesses
 business found: ${business ? 'YES (' + (business.config?.name || business.businessId) + ')' : 'NO'}
 businessId: ${business ? business.businessId : 'null'}
@@ -324,9 +376,56 @@ useSpecificTimeBooking: ${business ? String(business.config?.useSpecificTimeBook
     return;
   }
 
-  // Return complete business profile with strictly active services, appointments, pets, and sales
   const allServices = (business.config?.services || []).filter((s: any) => s && s.id && s.active !== false);
   const resolvedUpdatedAt = business.config?.updatedAt || business.updatedAt;
+
+  if (isPublicMode) {
+    const safeReviews = Array.isArray(business.config?.reviews)
+      ? business.config.reviews.map(({ tutorPhone: _omit, ...r }: any) => r)
+      : [];
+    const {
+      email: _omitEmail,
+      userId: _omitUserId,
+      reviewRequests: _omitReq,
+      whatsappTemplates: _omitWa,
+      ...restConfig
+    } = business.config || {};
+
+    const sanitizedConfig = {
+      ...restConfig,
+      id: business.businessId,
+      currency: business.config?.currency || 'USD',
+      services: allServices,
+      reviews: safeReviews,
+      updatedAt: resolvedUpdatedAt
+    };
+
+    const sanitizedAppointments = (business.appointments || []).map((a: any) => ({
+      id: a.id,
+      businessId: a.businessId || business.businessId,
+      date: a.date || '',
+      time: a.time || '',
+      status: a.status || 'pendiente',
+      statusLabel: a.statusLabel || 'POR CONFIRMAR',
+      groomer: a.groomer || '',
+      serviceName: a.serviceName || '',
+      bookingMode: a.bookingMode,
+      isArrivalOrder: a.isArrivalOrder
+    }));
+
+    res.json({
+      businessId: business.businessId,
+      config: sanitizedConfig,
+      services: allServices,
+      appointments: sanitizedAppointments,
+      pets: [],
+      sales: [],
+      updatedAt: resolvedUpdatedAt
+    });
+    return;
+  }
+
+  // Return complete business profile for owner sync requests
   const publicConfig = {
     ...business.config,
     id: business.businessId,

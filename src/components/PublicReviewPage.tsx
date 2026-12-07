@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SalonConfig, ClientReview } from '../types';
-import { fetchBusinessProfileWithStatus, submitPublicReview, ReviewBusinessSummary } from '../utils/api';
+import {
+  fetchBusinessProfileWithStatus,
+  submitPublicReview,
+  ReviewBusinessSummary,
+  PublicLookupFailureReason
+} from '../utils/api';
 import { getSyncActiveData } from '../utils/saasDb';
 import { extractSlugOnly, slugify } from '../utils/slugUtils';
 import { HOTLINK_IMAGES } from '../mockData';
@@ -29,7 +34,8 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
   const [businessSummary, setBusinessSummary] = useState<ReviewBusinessSummary | undefined>(undefined);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [loadErrorKind, setLoadErrorKind] = useState<'quota_exceeded' | 'not_found' | null>(null);
+  const [loadErrorKind, setLoadErrorKind] = useState<PublicLookupFailureReason | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
 
   // Form states
   const [clientName, setClientName] = useState<string>('');
@@ -63,7 +69,6 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
     setBusinessSummary(undefined);
 
     let hasEagerMatch = false;
-    let resolvedFallbackLang = lang;
     if (typeof window !== 'undefined') {
       try {
         const raw = businessIdOrSlug.trim();
@@ -83,7 +88,6 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
 
         if (isSessionMatch && syncData?.config) {
           hasEagerMatch = true;
-          resolvedFallbackLang = resolveAppLanguage(syncData.config.language, lang);
           setConfig(syncData.config);
           setBusinessId(syncBizId);
           setFirestoreDocId(syncBizId);
@@ -127,22 +131,17 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
           setLoadError(null);
           setLoadErrorKind(null);
         } else if (!hasEagerMatch) {
-          const errT = getTranslations(resolvedFallbackLang).publicReview;
-          if (outcome.reason === 'quota_exceeded') {
-            setLoadErrorKind('quota_exceeded');
-            setLoadError(errT.errConnectionFailed);
-          } else {
-            setLoadErrorKind('not_found');
-            setLoadError(errT.businessNotFoundDesc);
-          }
+          const reason: PublicLookupFailureReason = outcome.reason || 'not_found';
+          setLoadErrorKind(reason);
+          setLoadError(reason);
         }
       })
       .catch((err) => {
         if (!isMounted) return;
         console.error('Error loading business for rating:', err);
         if (!hasEagerMatch) {
-          setLoadErrorKind('not_found');
-          setLoadError(getTranslations(resolvedFallbackLang).publicReview.errConnectionFailed);
+          setLoadErrorKind('network_error');
+          setLoadError('network_error');
         }
       })
       .finally(() => {
@@ -152,7 +151,7 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [businessIdOrSlug, lang]);
+  }, [businessIdOrSlug, lang, reloadNonce]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -242,16 +241,54 @@ export const PublicReviewPage: React.FC<PublicReviewPageProps> = ({
   }
 
   if (loadError || !config) {
+    const errTitle =
+      loadErrorKind === 'quota_exceeded'
+        ? rt.quotaExceededTitle
+        : loadErrorKind === 'network_error'
+        ? rt.networkErrorTitle
+        : loadErrorKind === 'permission_denied'
+        ? rt.permissionErrorTitle
+        : rt.businessNotFoundTitle;
+    const errDesc =
+      loadErrorKind === 'quota_exceeded'
+        ? rt.quotaExceededDesc
+        : loadErrorKind === 'network_error'
+        ? rt.networkErrorDesc
+        : loadErrorKind === 'permission_denied'
+        ? rt.permissionErrorDesc
+        : rt.businessNotFoundDesc;
+    const errIcon =
+      loadErrorKind === 'quota_exceeded'
+        ? 'cloud_off'
+        : loadErrorKind === 'network_error'
+        ? 'wifi_off'
+        : loadErrorKind === 'permission_denied'
+        ? 'lock'
+        : 'storefront';
+
     return (
       <div className="min-h-screen bg-[#fcf8ff] flex flex-col items-center justify-center p-4">
         <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full text-center shadow-md border border-[#cfc2d2]/40 space-y-4">
           <div className="w-16 h-16 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center mx-auto text-3xl">
             <span className="material-symbols-outlined text-3xl">
-              {loadErrorKind === 'quota_exceeded' ? 'cloud_off' : 'storefront'}
+              {errIcon}
             </span>
           </div>
-          <h1 className="text-xl font-black text-[#1a1a26]">{rt.businessNotFoundTitle}</h1>
-          <p className="text-xs text-[#7e7482]">{loadError || rt.businessNotFoundDesc}</p>
+          <h1 className="text-xl font-black text-[#1a1a26]">{errTitle}</h1>
+          <p className="text-xs text-[#7e7482]">{errDesc}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setLoadError(null);
+              setLoadErrorKind(null);
+              setIsLoading(true);
+              setReloadNonce((n) => n + 1);
+            }}
+            className="mx-auto px-5 py-2.5 rounded-xl bg-[#f9b900] text-[#261900] text-xs font-black hover:bg-[#ffdea1] transition-all cursor-pointer inline-flex items-center gap-1.5"
+          >
+            <span className="material-symbols-outlined text-sm">refresh</span>
+            <span>{rt.retryLoadBtn}</span>
+          </button>
         </div>
       </div>
     );
