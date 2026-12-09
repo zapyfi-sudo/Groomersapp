@@ -4,6 +4,10 @@ import {
   getBusinessFromFirestore,
   saveBusinessToFirestoreWithResult,
   FirestoreSaveResult,
+  SaveBusinessOptions,
+  SaveSlugMode,
+  SlugSyncStatus,
+  SlugOwnershipHints,
   verifyPublicLinkInFirestore,
   repairPublicBusinessInFirestore,
   checkSlugAvailabilityInFirestore,
@@ -448,13 +452,20 @@ export async function fetchBusinessProfile(
   return outcome.profile;
 }
 
+export type { SaveSlugMode, SlugSyncStatus, SaveBusinessOptions, SlugOwnershipHints };
+
 export interface SyncBusinessDetailedResult {
   ok: boolean;
+  configSaved?: boolean;
   firestoreOk: boolean;
   serverOk: boolean;
+  slugSyncStatus?: SlugSyncStatus;
+  bookingSlugStatus?: SlugSyncStatus;
+  reviewSlugStatus?: SlugSyncStatus;
   firestoreErrorCode?: FirestoreSaveResult['errorCode'];
   firestoreErrorMessage?: string;
   conflictBusinessName?: string;
+  conflictSlugType?: 'booking' | 'review';
 }
 
 export type VerifiedLinkBadgeStatus = 'published' | 'pending_sync' | 'conflict' | 'quota_limited';
@@ -495,12 +506,13 @@ export function hasPendingCloudSync(businessId: string): boolean {
  */
 export async function checkSlugAvailabilityCombined(
   slug: string,
-  currentBusinessId: string
+  currentBusinessId: string,
+  hints?: SlugOwnershipHints
 ): Promise<{ available: boolean; conflictBusinessName?: string }> {
   const clean = extractSlugOnly(slug) || cleanSlugInput(slug);
   if (!clean) return { available: false };
 
-  const fsTask = checkSlugAvailabilityInFirestore(clean, currentBusinessId).catch(() => ({
+  const fsTask = checkSlugAvailabilityInFirestore(clean, currentBusinessId, hints).catch(() => ({
     available: true
   }));
 
@@ -508,8 +520,13 @@ export async function checkSlugAvailabilityCombined(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 2500);
     try {
+      const qs = new URLSearchParams({ businessId: currentBusinessId });
+      if (hints?.userId) qs.set('userId', hints.userId);
+      if (hints?.email) qs.set('email', hints.email);
+      if (hints?.businessName) qs.set('businessName', hints.businessName);
+      if (hints?.checkType) qs.set('type', hints.checkType);
       const res = await fetch(
-        getApiUrl(`/api/slugs/${encodeURIComponent(clean)}/check?businessId=${encodeURIComponent(currentBusinessId)}`),
+        getApiUrl(`/api/slugs/${encodeURIComponent(clean)}/check?${qs.toString()}`),
         { cache: 'no-store', signal: controller.signal }
       );
       clearTimeout(timer);
@@ -540,7 +557,8 @@ export async function checkSlugAvailabilityCombined(
 export async function verifyAndRepairPublicLink(
   businessId: string,
   slug: string,
-  configToRepair?: SalonConfig
+  configToRepair?: SalonConfig,
+  ownerHints?: { userId?: string; email?: string; businessName?: string }
 ): Promise<VerifiedPublicLinkState> {
   const cleanId = String(businessId || '').trim();
   const cleanSlug = extractSlugOnly(slug) || cleanSlugInput(slug) || String(slug || '').trim();
@@ -548,7 +566,13 @@ export async function verifyAndRepairPublicLink(
     return { status: 'pending_sync' };
   }
 
-  const check = await verifyPublicLinkInFirestore(cleanId, cleanSlug);
+  const resolvedHints = {
+    userId: ownerHints?.userId || configToRepair?.userId,
+    email: ownerHints?.email || configToRepair?.email,
+    businessName: ownerHints?.businessName || configToRepair?.name
+  };
+
+  const check = await verifyPublicLinkInFirestore(cleanId, cleanSlug, resolvedHints);
   if (check.status === 'published') {
     markPendingCloudSync(cleanId, false);
     return { status: 'published' };
@@ -562,16 +586,24 @@ export async function verifyAndRepairPublicLink(
 
   // Attempt automatic repair when missing_slug or missing_business and local config is known
   if ((check.status === 'missing_slug' || check.status === 'missing_business') && configToRepair) {
-    const repairRes = await repairPublicBusinessInFirestore(cleanId, {
-      ...configToRepair,
-      id: cleanId,
-      bookingSlug: cleanSlug
-    });
-    if (repairRes.success) {
+    const repairRes = await repairPublicBusinessInFirestore(
+      cleanId,
+      {
+        ...configToRepair,
+        id: cleanId,
+        bookingSlug: cleanSlug
+      },
+      {
+        saveSlugMode: 'config',
+        ownerUid: resolvedHints.userId,
+        ownerEmail: resolvedHints.email
+      }
+    );
+    if (repairRes.success && repairRes.bookingSlugStatus !== 'conflict') {
       markPendingCloudSync(cleanId, false);
       return { status: 'published', repaired: true };
     }
-    if (repairRes.errorCode === 'slug-conflict') {
+    if (repairRes.errorCode === 'slug-conflict' || repairRes.bookingSlugStatus === 'conflict') {
       return { status: 'conflict', conflictBusinessName: repairRes.conflictBusinessName };
     }
     if (repairRes.errorCode === 'resource-exhausted') {
@@ -594,9 +626,11 @@ export async function syncBusinessWithStatus(
   pets?: Pet[],
   appointments?: Appointment[],
   bookedRetentions?: string[],
-  sales?: SaleRecord[]
+  sales?: SaleRecord[],
+  options?: SaveBusinessOptions
 ): Promise<SyncBusinessDetailedResult> {
   const targetId = businessId || config.id || 'biz_main';
+  const saveSlugMode: SaveSlugMode = options?.saveSlugMode || 'config';
   const cleanSlug = extractSlugOnly(config.bookingSlug) || config.bookingSlug;
   const cleanReviewSlug = extractSlugOnly(config.reviewSlug) || config.reviewSlug || '';
   const syncTimestamp = config.updatedAt || new Date().toISOString();
@@ -609,6 +643,7 @@ export async function syncBusinessWithStatus(
   };
 
   const dedupKey = [
+    saveSlugMode,
     targetId,
     syncTimestamp,
     configToSync.country || '',
@@ -648,7 +683,10 @@ export async function syncBusinessWithStatus(
   }
 
   const runSync = async (): Promise<SyncBusinessDetailedResult> => {
-    if (typeof window !== 'undefined') {
+    const isExplicitSlugClaim = saveSlugMode === 'booking_slug' || saveSlugMode === 'review_slug';
+
+    // Update local public mirror eagerly for config saves (for explicit slug claims, caller updates local mirror once verified!)
+    if (typeof window !== 'undefined' && !isExplicitSlugClaim) {
       try {
         let existingCached: Partial<PublicBusinessResult> | null = null;
         try {
@@ -699,14 +737,16 @@ export async function syncBusinessWithStatus(
       targetId,
       configToSync,
       appointments,
-      pets
+      pets,
+      options
     ).catch((err: any) => ({
       success: false,
+      configSaved: false,
       errorCode: 'unknown' as const,
       errorMessage: err?.message || 'Firestore sync error'
     }));
 
-    const serverPromise = (async () => {
+    const postToExpress = async (): Promise<boolean> => {
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 4000);
@@ -733,22 +773,42 @@ export async function syncBusinessWithStatus(
         console.warn('Server API sync not reachable:', err);
       }
       return false;
-    })();
+    };
 
-    const [firestoreRes, serverSuccess] = await Promise.all([firestorePromise, serverPromise]);
-    markPendingCloudSync(targetId, !firestoreRes.success);
+    let firestoreRes: FirestoreSaveResult;
+    let serverSuccess = false;
+
+    if (isExplicitSlugClaim) {
+      // Wait for Firestore ownership verification before writing Express / local mirror so rejected slug never leaks
+      firestoreRes = await firestorePromise;
+      if (firestoreRes.errorCode !== 'slug-conflict') {
+        serverSuccess = await postToExpress();
+      }
+    } else {
+      const [fsResult, srvResult] = await Promise.all([firestorePromise, postToExpress()]);
+      firestoreRes = fsResult;
+      serverSuccess = srvResult;
+    }
+
+    const shouldMarkPending = !firestoreRes.success && firestoreRes.errorCode !== 'slug-conflict';
+    markPendingCloudSync(targetId, shouldMarkPending);
 
     console.log(
-      `[SYNC REPORT] Business ${targetId}: Server=${serverSuccess}, Firestore=${firestoreRes.success}`
+      `[SYNC REPORT] Business ${targetId} (${saveSlugMode}): Server=${serverSuccess}, Firestore=${firestoreRes.success}, SlugStatus=${firestoreRes.slugSyncStatus || 'unknown'}`
     );
 
     return {
       ok: firestoreRes.success || serverSuccess,
+      configSaved: firestoreRes.configSaved ?? firestoreRes.success,
       firestoreOk: firestoreRes.success,
       serverOk: serverSuccess,
+      slugSyncStatus: firestoreRes.slugSyncStatus,
+      bookingSlugStatus: firestoreRes.bookingSlugStatus,
+      reviewSlugStatus: firestoreRes.reviewSlugStatus,
       firestoreErrorCode: firestoreRes.errorCode,
       firestoreErrorMessage: firestoreRes.errorMessage,
-      conflictBusinessName: firestoreRes.conflictBusinessName
+      conflictBusinessName: firestoreRes.conflictBusinessName,
+      conflictSlugType: firestoreRes.conflictSlugType
     };
   };
 
@@ -770,9 +830,18 @@ export async function syncBusinessToServer(
   pets?: Pet[],
   appointments?: Appointment[],
   bookedRetentions?: string[],
-  sales?: SaleRecord[]
+  sales?: SaleRecord[],
+  options?: SaveBusinessOptions
 ): Promise<boolean> {
-  const res = await syncBusinessWithStatus(businessId, config, pets, appointments, bookedRetentions, sales);
+  const res = await syncBusinessWithStatus(
+    businessId,
+    config,
+    pets,
+    appointments,
+    bookedRetentions,
+    sales,
+    options
+  );
   return res.ok;
 }
 

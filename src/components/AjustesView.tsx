@@ -22,6 +22,7 @@ import { slugify, cleanSlugInput, extractSlugOnly, buildPublicReviewUrl } from '
 import {
   syncBusinessToServer,
   syncBusinessWithStatus,
+  SyncBusinessDetailedResult,
   updateReviewRequestStateInFirestore,
   checkSlugAvailabilityCombined,
   verifyAndRepairPublicLink,
@@ -507,7 +508,43 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
 
   const [isCopied, setIsCopied] = useState<boolean>(false);
   const [isSaving, setIsSaving] = useState<boolean>(false);
-  const [savedToast, setSavedToast] = useState<string | null>(null);
+  const [savedToast, setSavedToast] = useState<{
+    message: string;
+    type: 'success' | 'warning' | 'error';
+  } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = (
+    message: string,
+    type: 'success' | 'warning' | 'error' = 'success',
+    durationMs = 3500
+  ) => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setSavedToast({ message, type });
+    toastTimerRef.current = setTimeout(() => {
+      setSavedToast(null);
+      toastTimerRef.current = null;
+    }, durationMs);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const ownerHints = useMemo(
+    () => ({
+      userId: activeAccount?.id || config.userId,
+      email: activeAccount?.email || config.email,
+      businessName: businessName.trim() || config.name
+    }),
+    [activeAccount?.id, activeAccount?.email, config.userId, config.email, businessName, config.name]
+  );
+
   const [linkPublishStatus, setLinkPublishStatus] = useState<'checking' | VerifiedLinkBadgeStatus>(() => {
     const bizId = activeAccount?.businessId || config.id || 'biz_main';
     return hasPendingCloudSync(bizId) ? 'pending_sync' : 'checking';
@@ -517,34 +554,47 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
   useEffect(() => {
     const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
     const currentSlug = extractSlugOnly(config.bookingSlug) || activeSlug;
-    if (!persistentBizId || !currentSlug) return;
+    const verificationSlug =
+      selectedSection === 'calificaciones' && extractSlugOnly(config.reviewSlug)
+        ? extractSlugOnly(config.reviewSlug)
+        : currentSlug;
+    if (!persistentBizId || !verificationSlug) return;
     if (selectedSection !== 'enlace' && selectedSection !== 'calificaciones' && selectedSection !== null) return;
 
     let cancelled = false;
     setLinkPublishStatus(hasPendingCloudSync(persistentBizId) ? 'pending_sync' : 'checking');
 
-    verifyAndRepairPublicLink(persistentBizId, currentSlug, {
-      ...config,
-      id: persistentBizId,
-      name: businessName.trim() || config.name,
-      logoUrl: logoUrl || config.logoUrl || '',
-      country: selectedCountry,
-      city: selectedCity.trim(),
-      address: address.trim(),
-      bookingSlug: currentSlug,
-      reviewSlug: extractSlugOnly(config.reviewSlug) || activeReviewSlug,
-      language: selectedLanguage,
-      services: servicesList,
-      medicationProducts,
-      ...buildSchedulePatch(),
-      ...buildCapacityPatch(),
-      staffMembers: staffList
-    })
+    verifyAndRepairPublicLink(
+      persistentBizId,
+      verificationSlug,
+      {
+        ...config,
+        id: persistentBizId,
+        name: businessName.trim() || config.name,
+        logoUrl: logoUrl || config.logoUrl || '',
+        country: selectedCountry,
+        city: selectedCity.trim(),
+        address: address.trim(),
+        bookingSlug: currentSlug,
+        ...(extractSlugOnly(config.reviewSlug) ? { reviewSlug: extractSlugOnly(config.reviewSlug) } : {}),
+        language: selectedLanguage,
+        services: servicesList,
+        medicationProducts,
+        ...buildSchedulePatch(),
+        ...buildCapacityPatch(),
+        staffMembers: staffList
+      },
+      ownerHints
+    )
       .then((res) => {
         if (!cancelled) {
           setLinkPublishStatus(res.status);
           if (res.status === 'conflict') {
-            setSlugSaveError(st.linkUnavailableError);
+            if (selectedSection === 'calificaciones') {
+              setReviewSlugSaveError(st.reviewSlugUnavailableError);
+            } else {
+              setSlugSaveError(st.linkUnavailableError);
+            }
           }
         }
       })
@@ -557,18 +607,15 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedSection, config.id, activeAccount?.businessId, activeSlug]);
+  }, [selectedSection, config.id, activeAccount?.businessId, activeSlug, activeReviewSlug]);
 
   const handleRetryPublishPublicLink = async () => {
     const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
     const targetSlug =
-      cleanSlugInput(customSlug) ||
       extractSlugOnly(config.bookingSlug) ||
+      cleanSlugInput(customSlug) ||
       slugify(businessName || config.name || persistentBizId, persistentBizId);
-    const targetReviewSlug =
-      cleanSlugInput(reviewSlug) ||
-      extractSlugOnly(config.reviewSlug) ||
-      targetSlug;
+    const savedReviewSlug = extractSlugOnly(config.reviewSlug);
 
     setIsRetryingPublish(true);
     setSlugSaveError(null);
@@ -584,7 +631,7 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         city: selectedCity.trim(),
         address: address.trim(),
         bookingSlug: targetSlug,
-        reviewSlug: targetReviewSlug,
+        ...(savedReviewSlug ? { reviewSlug: savedReviewSlug } : {}),
         language: selectedLanguage,
         services: servicesList,
         medicationProducts,
@@ -595,28 +642,55 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       };
 
       await persistActiveConfig(configToSync);
-      const syncRes = await syncBusinessWithStatus(persistentBizId, configToSync, undefined, appointments);
+      const syncRes = await syncBusinessWithStatus(
+        persistentBizId,
+        configToSync,
+        undefined,
+        appointments,
+        undefined,
+        undefined,
+        {
+          saveSlugMode: 'config',
+          ownerUid: ownerHints.userId,
+          ownerEmail: ownerHints.email
+        }
+      );
 
-      if (syncRes.firestoreErrorCode === 'slug-conflict') {
+      if (syncRes.bookingSlugStatus === 'conflict' || syncRes.firestoreErrorCode === 'slug-conflict') {
         setLinkPublishStatus('conflict');
         setSlugSaveError(st.linkUnavailableError);
-        setSavedToast(st.linkUnavailableError);
+        showToast(st.linkUnavailableError, 'error', 4500);
       } else if (syncRes.firestoreOk) {
-        const verified = await verifyAndRepairPublicLink(persistentBizId, targetSlug, configToSync);
+        const verificationTarget =
+          selectedSection === 'calificaciones' && savedReviewSlug ? savedReviewSlug : targetSlug;
+        const verified = await verifyAndRepairPublicLink(
+          persistentBizId,
+          verificationTarget,
+          configToSync,
+          ownerHints
+        );
         setLinkPublishStatus(verified.status);
-        setSavedToast(verified.status === 'published' ? st.linkSavedSuccess : st.linkSyncPendingWarning);
+        if (verified.status === 'published') {
+          showToast(st.linkSavedSuccess, 'success', 3500);
+        } else if (verified.status === 'conflict') {
+          setSlugSaveError(st.linkUnavailableError);
+          showToast(st.linkUnavailableError, 'error', 4500);
+        } else {
+          showToast(st.linkSyncPendingWarning, 'warning', 4500);
+        }
       } else if (syncRes.firestoreErrorCode === 'resource-exhausted') {
         setLinkPublishStatus('quota_limited');
-        setSavedToast(st.linkSyncPendingWarning);
+        showToast(st.linkSyncPendingWarning, 'warning', 4500);
+      } else if (syncRes.firestoreErrorCode === 'permission-denied') {
+        setLinkPublishStatus('pending_sync');
+        showToast(st.cloudSaveError, 'error', 4500);
       } else {
         setLinkPublishStatus('pending_sync');
-        setSavedToast(st.linkSyncPendingWarning);
+        showToast(st.linkSyncPendingWarning, 'warning', 4500);
       }
-      setTimeout(() => setSavedToast(null), 4000);
     } catch {
       setLinkPublishStatus('pending_sync');
-      setSavedToast(st.linkSyncPendingWarning);
-      setTimeout(() => setSavedToast(null), 4000);
+      showToast(st.linkSyncPendingWarning, 'warning', 4500);
     } finally {
       setIsRetryingPublish(false);
     }
@@ -727,8 +801,7 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 5 * 1024 * 1024) {
-        setSavedToast(t.managers.errMaxFileSize);
-        setTimeout(() => setSavedToast(null), 3500);
+        showToast(t.managers.errMaxFileSize, 'error', 3500);
         return;
       }
       try {
@@ -738,19 +811,16 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         // Instantly persist logo in local database & sync to cloud so it never disappears on refresh
         const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
         const safeSlug =
-          cleanSlugInput(customSlug) ||
           extractSlugOnly(config.bookingSlug) ||
+          cleanSlugInput(customSlug) ||
           slugify(businessName || config.name || persistentBizId, persistentBizId);
-        const safeReviewSlug =
-          cleanSlugInput(reviewSlug) ||
-          extractSlugOnly(config.reviewSlug) ||
-          safeSlug;
+        const safeReviewSlug = extractSlugOnly(config.reviewSlug);
 
         const updatedConfig: SalonConfig = {
           ...config,
           id: persistentBizId,
           bookingSlug: safeSlug,
-          reviewSlug: safeReviewSlug,
+          ...(safeReviewSlug ? { reviewSlug: safeReviewSlug } : {}),
           language: selectedLanguage,
           name: businessName.trim() || config.name,
           logoUrl: compressed,
@@ -782,7 +852,11 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
             };
             persistActiveConfig(cloudConfig);
             onUpdateConfig(cloudConfig, { skipRemoteSync: true });
-            syncBusinessToServer(persistentBizId, cloudConfig, undefined, appointments).catch(() => {});
+            syncBusinessToServer(persistentBizId, cloudConfig, undefined, appointments, undefined, undefined, {
+              saveSlugMode: 'config',
+              ownerUid: ownerHints.userId,
+              ownerEmail: ownerHints.email
+            }).catch(() => {});
           }
         }).catch(() => {});
 
@@ -804,14 +878,16 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         }
 
         // 3. Sync to Cloud Firestore and Server in background
-        syncBusinessToServer(persistentBizId, updatedConfig, undefined, appointments).catch(() => {});
+        syncBusinessToServer(persistentBizId, updatedConfig, undefined, appointments, undefined, undefined, {
+          saveSlugMode: 'config',
+          ownerUid: ownerHints.userId,
+          ownerEmail: ownerHints.email
+        }).catch(() => {});
 
-        setSavedToast(st.changesSavedSuccess);
-        setTimeout(() => setSavedToast(null), 3000);
+        showToast(st.changesSavedSuccess, 'success', 3000);
       } catch (err) {
         console.warn('Error compressing logo:', err);
-        setSavedToast(t.managers.errImageProcess);
-        setTimeout(() => setSavedToast(null), 3000);
+        showToast(t.managers.errImageProcess, 'error', 3000);
       }
     }
   };
@@ -830,10 +906,9 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
   const handleCopyLink = () => {
     navigator.clipboard.writeText(realBookingUrl);
     setIsCopied(true);
-    setSavedToast(st.linkCopied);
+    showToast(st.linkCopied, 'success', 2500);
     setTimeout(() => {
       setIsCopied(false);
-      setSavedToast(null);
     }, 2500);
   };
 
@@ -848,14 +923,13 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
   const handleCopyReviewLink = () => {
     navigator.clipboard.writeText(realReviewUrl);
     setIsReviewLinkCopied(true);
-    setSavedToast(st.reviewLinkCopied);
+    showToast(st.reviewLinkCopied, 'success', 2500);
     setTimeout(() => {
       setIsReviewLinkCopied(false);
-      setSavedToast(null);
     }, 2500);
   };
 
-  // Save custom review slug safely (without changing bookingSlug or losing existing reviews)
+  // Save custom review slug safely (Cases A/B/C: reject real conflicts BEFORE overwriting working previous link)
   const handleSaveReviewSlug = async (e?: React.FormEvent | React.MouseEvent) => {
     if (e) e.preventDefault();
     setReviewSlugSaveError(null);
@@ -863,6 +937,7 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
 
     const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
     const targetReviewSlug = cleanSlugInput(reviewSlug);
+    const currentSavedReviewSlug = extractSlugOnly(config.reviewSlug) || extractSlugOnly(config.bookingSlug);
 
     if (!targetReviewSlug) {
       setReviewSlugSaveError(st.reviewSlugInvalidError);
@@ -871,22 +946,28 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     }
 
     try {
-      const checkPromise = checkSlugAvailabilityCombined(targetReviewSlug, persistentBizId);
+      const checkPromise = checkSlugAvailabilityCombined(targetReviewSlug, persistentBizId, {
+        checkType: 'review',
+        ...ownerHints
+      });
       const checkTimeout = new Promise<{ available: boolean; conflictBusinessName?: string }>((resolve) =>
-        setTimeout(() => resolve({ available: true }), 2500)
+        setTimeout(() => resolve({ available: true }), 4500)
       );
       const check = await Promise.race([checkPromise, checkTimeout]);
 
       if (!check.available) {
         setReviewSlugSaveError(st.reviewSlugUnavailableError);
-        setLinkPublishStatus('conflict');
+        if (targetReviewSlug === currentSavedReviewSlug) {
+          setLinkPublishStatus('conflict');
+        }
+        showToast(st.reviewSlugUnavailableError, 'error', 4500);
         setIsSavingReviewSlug(false);
         return;
       }
 
       const safeBookingSlug =
-        cleanSlugInput(customSlug) ||
         extractSlugOnly(config.bookingSlug) ||
+        cleanSlugInput(customSlug) ||
         slugify(businessName || config.name || persistentBizId, persistentBizId);
 
       const updatedConfig: SalonConfig = {
@@ -907,6 +988,47 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         staffMembers: staffList,
         updatedAt: new Date().toISOString()
       };
+
+      const isChangingSlug = Boolean(currentSavedReviewSlug && targetReviewSlug !== currentSavedReviewSlug);
+
+      // Sync to cloud BEFORE mutating local state when changing to a new slug so a race conflict keeps the old link intact
+      let syncRes: SyncBusinessDetailedResult = {
+        ok: false,
+        firestoreOk: false,
+        serverOk: false
+      };
+      try {
+        const syncPromise = syncBusinessWithStatus(
+          persistentBizId,
+          updatedConfig,
+          undefined,
+          appointments,
+          undefined,
+          undefined,
+          {
+            saveSlugMode: 'review_slug',
+            ownerUid: ownerHints.userId,
+            ownerEmail: ownerHints.email
+          }
+        );
+        syncRes = await Promise.race([
+          syncPromise,
+          new Promise<SyncBusinessDetailedResult>((resolve) =>
+            setTimeout(() => resolve({ ok: true, firestoreOk: false, serverOk: false, firestoreErrorCode: 'timeout' }), 10500)
+          )
+        ]);
+      } catch (syncErr) {
+        console.warn('[REVIEW SLUG SYNC NOTICE]', syncErr);
+      }
+
+      if (syncRes.firestoreErrorCode === 'slug-conflict') {
+        if (!isChangingSlug) {
+          setLinkPublishStatus('conflict');
+        }
+        setReviewSlugSaveError(st.reviewSlugUnavailableError);
+        showToast(st.reviewSlugUnavailableError, 'error', 4500);
+        return;
+      }
 
       await persistActiveConfig(updatedConfig);
       onUpdateConfig(updatedConfig, { skipRemoteSync: true });
@@ -929,43 +1051,21 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         } catch {}
       }
 
-      let syncRes: { ok: boolean; firestoreOk: boolean; firestoreErrorCode?: string } = {
-        ok: false,
-        firestoreOk: false
-      };
-      try {
-        const syncPromise = syncBusinessWithStatus(
-          persistentBizId,
-          updatedConfig,
-          undefined,
-          appointments
-        );
-        syncRes = await Promise.race([
-          syncPromise,
-          new Promise<{ ok: boolean; firestoreOk: boolean }>((resolve) =>
-            setTimeout(() => resolve({ ok: true, firestoreOk: false }), 4000)
-          )
-        ]);
-      } catch (syncErr) {
-        console.warn('[REVIEW SLUG BACKGROUND SYNC NOTICE]', syncErr);
-      }
-
-      if (syncRes.firestoreErrorCode === 'slug-conflict') {
-        setLinkPublishStatus('conflict');
-        setReviewSlugSaveError(st.reviewSlugUnavailableError);
-      } else if (syncRes.firestoreOk) {
+      if (syncRes.firestoreOk) {
         setLinkPublishStatus('published');
-        setSavedToast(st.reviewSlugSavedSuccess);
-        setTimeout(() => setSavedToast(null), 3500);
+        showToast(st.reviewSlugSavedSuccess, 'success', 3500);
+      } else if (syncRes.firestoreErrorCode === 'permission-denied') {
+        setLinkPublishStatus('pending_sync');
+        showToast(st.cloudSaveError, 'error', 4500);
       } else {
         setLinkPublishStatus(syncRes.firestoreErrorCode === 'resource-exhausted' ? 'quota_limited' : 'pending_sync');
-        setSavedToast(st.reviewLinkSyncPendingWarning);
-        setTimeout(() => setSavedToast(null), 4500);
+        showToast(st.reviewLinkSyncPendingWarning, 'warning', 4500);
       }
     } catch (err) {
       console.error('[REVIEW SLUG SAVE ERROR]', err);
       const msg = err instanceof Error ? err.message : st.reviewSlugInvalidError;
       setReviewSlugSaveError(msg);
+      showToast(msg, 'error', 4500);
       setTimeout(() => setReviewSlugSaveError(null), 5000);
     } finally {
       setIsSavingReviewSlug(false);
@@ -1079,19 +1179,16 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
   const persistStaffSnapshot = (nextStaff: StaffMember[]) => {
     const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
     const safeSlug =
-      cleanSlugInput(customSlug) ||
       extractSlugOnly(config.bookingSlug) ||
+      cleanSlugInput(customSlug) ||
       slugify(businessName || config.name || persistentBizId, persistentBizId);
-    const safeReviewSlug =
-      cleanSlugInput(reviewSlug) ||
-      extractSlugOnly(config.reviewSlug) ||
-      safeSlug;
+    const safeReviewSlug = extractSlugOnly(config.reviewSlug);
 
     const updatedConfig: SalonConfig = {
       ...config,
       id: persistentBizId,
       bookingSlug: safeSlug,
-      reviewSlug: safeReviewSlug,
+      ...(safeReviewSlug ? { reviewSlug: safeReviewSlug } : {}),
       language: selectedLanguage,
       name: businessName.trim() || config.name,
       logoUrl: logoUrl || config.logoUrl || '',
@@ -1120,7 +1217,11 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         if (safeSlug) localStorage.setItem(`agendacan_public_biz_${safeSlug}`, serialized);
       } catch {}
     }
-    syncBusinessToServer(persistentBizId, updatedConfig, undefined, appointments).catch(() => {});
+    syncBusinessToServer(persistentBizId, updatedConfig, undefined, appointments, undefined, undefined, {
+      saveSlugMode: 'config',
+      ownerUid: ownerHints.userId,
+      ownerEmail: ownerHints.email
+    }).catch(() => {});
   };
 
   const handleAddStaff = () => {
@@ -1273,8 +1374,7 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     link.click();
     document.body.removeChild(link);
 
-    setSavedToast(st.exportSuccessToast);
-    setTimeout(() => setSavedToast(null), 3000);
+    showToast(st.exportSuccessToast, 'success', 3000);
   };
 
   const handleSaveSlug = async (e?: React.FormEvent | React.MouseEvent) => {
@@ -1284,6 +1384,7 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
 
     const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
     const targetSlug = cleanSlugInput(customSlug);
+    const currentSavedSlug = extractSlugOnly(config.bookingSlug);
 
     if (!targetSlug) {
       setSlugSaveError(st.linkInvalidError);
@@ -1292,24 +1393,27 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     }
 
     try {
-      // 1. Cross-backend availability check (Firestore + Express Server API)
-      const checkPromise = checkSlugAvailabilityCombined(targetSlug, persistentBizId);
+      // 1. Cross-backend availability check (Firestore + Express Server API) recognizing same-business aliases
+      const checkPromise = checkSlugAvailabilityCombined(targetSlug, persistentBizId, {
+        checkType: 'booking',
+        ...ownerHints
+      });
       const checkTimeout = new Promise<{ available: boolean; conflictBusinessName?: string }>((resolve) =>
-        setTimeout(() => resolve({ available: true }), 2500)
+        setTimeout(() => resolve({ available: true }), 4500)
       );
       const check = await Promise.race([checkPromise, checkTimeout]);
 
       if (!check.available) {
         setSlugSaveError(st.linkUnavailableError);
-        setLinkPublishStatus('conflict');
+        if (!currentSavedSlug || targetSlug === currentSavedSlug) {
+          setLinkPublishStatus('conflict');
+        }
+        showToast(st.linkUnavailableError, 'error', 4500);
         setIsSavingSlug(false);
         return;
       }
 
-      const safeReviewSlug =
-        cleanSlugInput(reviewSlug) ||
-        extractSlugOnly(config.reviewSlug) ||
-        targetSlug;
+      const safeReviewSlug = extractSlugOnly(config.reviewSlug);
 
       const updatedConfig: SalonConfig = {
         ...config,
@@ -1320,7 +1424,7 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         city: selectedCity.trim(),
         address: address.trim(),
         bookingSlug: targetSlug,
-        reviewSlug: safeReviewSlug,
+        ...(safeReviewSlug ? { reviewSlug: safeReviewSlug } : {}),
         language: selectedLanguage,
         services: servicesList,
         medicationProducts: medicationProducts,
@@ -1330,7 +1434,49 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         updatedAt: new Date().toISOString()
       };
 
-      // 2. Persist locally first so UI is immediately responsive and active link reflects the new slug
+      const isChangingSlug = Boolean(currentSavedSlug && targetSlug !== currentSavedSlug);
+
+      // 2. Sync to Cloud Firestore & Express BEFORE persisting locally when changing slug
+      //    so if another business took the slug (race), the working previous link stays 100% intact.
+      let syncRes: SyncBusinessDetailedResult = {
+        ok: false,
+        firestoreOk: false,
+        serverOk: false
+      };
+      try {
+        const syncPromise = syncBusinessWithStatus(
+          persistentBizId,
+          updatedConfig,
+          undefined,
+          appointments,
+          undefined,
+          undefined,
+          {
+            saveSlugMode: 'booking_slug',
+            ownerUid: ownerHints.userId,
+            ownerEmail: ownerHints.email
+          }
+        );
+        syncRes = await Promise.race([
+          syncPromise,
+          new Promise<SyncBusinessDetailedResult>((resolve) =>
+            setTimeout(() => resolve({ ok: true, firestoreOk: false, serverOk: false, firestoreErrorCode: 'timeout' }), 10500)
+          )
+        ]);
+      } catch (syncErr) {
+        console.warn('[SLUG SYNC NOTICE]', syncErr);
+      }
+
+      if (syncRes.firestoreErrorCode === 'slug-conflict') {
+        if (!isChangingSlug) {
+          setLinkPublishStatus('conflict');
+        }
+        setSlugSaveError(st.linkUnavailableError);
+        showToast(st.linkUnavailableError, 'error', 4500);
+        return;
+      }
+
+      // 3. Persist locally and update app state now that ownership is confirmed
       await persistActiveConfig(updatedConfig);
       onUpdateConfig(updatedConfig, { skipRemoteSync: true });
       setCustomSlug(targetSlug);
@@ -1344,49 +1490,27 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
             services: updatedConfig.services || [],
             appointments: appointments || []
           };
-          localStorage.setItem(`agendacan_public_biz_${persistentBizId}`, JSON.stringify(cachedPublicData));
-          localStorage.setItem(`agendacan_public_biz_${targetSlug}`, JSON.stringify(cachedPublicData));
+          const serialized = JSON.stringify(cachedPublicData);
+          localStorage.setItem(`agendacan_public_biz_${persistentBizId}`, serialized);
+          localStorage.setItem(`agendacan_public_biz_${targetSlug}`, serialized);
         } catch {}
       }
 
-      // 3. Sync to Server and Cloud Firestore and verify real publication status
-      let syncRes: { ok: boolean; firestoreOk: boolean; firestoreErrorCode?: string } = {
-        ok: false,
-        firestoreOk: false
-      };
-      try {
-        const syncPromise = syncBusinessWithStatus(
-          persistentBizId,
-          updatedConfig,
-          undefined,
-          appointments
-        );
-        syncRes = await Promise.race([
-          syncPromise,
-          new Promise<{ ok: boolean; firestoreOk: boolean }>((resolve) =>
-            setTimeout(() => resolve({ ok: true, firestoreOk: false }), 4000)
-          )
-        ]);
-      } catch (syncErr) {
-        console.warn('[SLUG BACKGROUND SYNC NOTICE]', syncErr);
-      }
-
-      if (syncRes.firestoreErrorCode === 'slug-conflict') {
-        setLinkPublishStatus('conflict');
-        setSlugSaveError(st.linkUnavailableError);
-      } else if (syncRes.firestoreOk) {
+      if (syncRes.firestoreOk) {
         setLinkPublishStatus('published');
-        setSavedToast(st.linkSavedSuccess);
-        setTimeout(() => setSavedToast(null), 3500);
+        showToast(st.linkSavedSuccess, 'success', 3500);
+      } else if (syncRes.firestoreErrorCode === 'permission-denied') {
+        setLinkPublishStatus('pending_sync');
+        showToast(st.cloudSaveError, 'error', 4500);
       } else {
         setLinkPublishStatus(syncRes.firestoreErrorCode === 'resource-exhausted' ? 'quota_limited' : 'pending_sync');
-        setSavedToast(st.linkSyncPendingWarning);
-        setTimeout(() => setSavedToast(null), 4500);
+        showToast(st.linkSyncPendingWarning, 'warning', 4500);
       }
     } catch (err) {
       console.error('[SLUG SAVE ERROR]', err);
       const msg = err instanceof Error ? err.message : st.linkInvalidError;
       setSlugSaveError(msg);
+      showToast(msg, 'error', 4500);
       setTimeout(() => setSlugSaveError(null), 5000);
     } finally {
       setIsSavingSlug(false);
@@ -1397,19 +1521,16 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     setServicesList(updatedServices);
     const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
     const safeSlug =
-      cleanSlugInput(customSlug) ||
       extractSlugOnly(config.bookingSlug) ||
+      cleanSlugInput(customSlug) ||
       slugify(businessName || config.name || persistentBizId, persistentBizId);
-    const safeReviewSlug =
-      cleanSlugInput(reviewSlug) ||
-      extractSlugOnly(config.reviewSlug) ||
-      safeSlug;
+    const safeReviewSlug = extractSlugOnly(config.reviewSlug);
 
     const updatedConfig: SalonConfig = {
       ...config,
       id: persistentBizId,
       bookingSlug: safeSlug,
-      reviewSlug: safeReviewSlug,
+      ...(safeReviewSlug ? { reviewSlug: safeReviewSlug } : {}),
       language: selectedLanguage,
       name: businessName.trim() || config.name,
       logoUrl: logoUrl || config.logoUrl || '',
@@ -1447,7 +1568,11 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     }
 
     // 3. Sync to Cloud Firestore and Server in background
-    syncBusinessToServer(persistentBizId, updatedConfig, undefined, appointments).catch(() => {});
+    syncBusinessToServer(persistentBizId, updatedConfig, undefined, appointments, undefined, undefined, {
+      saveSlugMode: 'config',
+      ownerUid: ownerHints.userId,
+      ownerEmail: ownerHints.email
+    }).catch(() => {});
   };
 
   const handleSaveAll = async (e?: React.FormEvent | React.MouseEvent) => {
@@ -1461,31 +1586,27 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
 
     // 1. Required fields validation
     if (!businessName || !businessName.trim()) {
-      setSavedToast(t.auth.errEmptyBusinessName);
+      showToast(t.auth.errEmptyBusinessName, 'error', 4000);
       setIsSaving(false);
-      setTimeout(() => setSavedToast(null), 4000);
       return;
     }
 
     if (!phoneNumber || !phoneNumber.trim()) {
-      setSavedToast(t.modals.errMissingPhone);
+      showToast(t.modals.errMissingPhone, 'error', 4000);
       setIsSaving(false);
-      setTimeout(() => setSavedToast(null), 4000);
       return;
     }
 
     if (!address || !address.trim()) {
-      setSavedToast(st.addressLabel);
+      showToast(st.addressLabel, 'error', 4000);
       setIsSaving(false);
-      setTimeout(() => setSavedToast(null), 4000);
       return;
     }
 
     const invalidService = servicesList.find((s) => !s.name || !s.name.trim());
     if (invalidService) {
-      setSavedToast(t.managers.errServiceName);
+      showToast(t.managers.errServiceName, 'error', 4000);
       setIsSaving(false);
-      setTimeout(() => setSavedToast(null), 4000);
       return;
     }
 
@@ -1498,22 +1619,18 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         lang: selectedLanguage
       });
       if (!scheduleValidation.valid) {
-        setSavedToast(scheduleValidation.error || st.errScheduleOpenBeforeClose);
+        showToast(scheduleValidation.error || st.errScheduleOpenBeforeClose, 'error', 4500);
         setIsSaving(false);
-        setTimeout(() => setSavedToast(null), 4500);
         return;
       }
     }
 
-    // Preserve existing bookingSlug & reviewSlug cleanly
+    // Preserve currently saved bookingSlug & reviewSlug cleanly (saving business config NEVER claims or validates a new slug!)
     const safeSlug =
-      cleanSlugInput(customSlug) ||
       extractSlugOnly(config.bookingSlug) ||
+      cleanSlugInput(customSlug) ||
       slugify(businessName || config.name || persistentBizId, persistentBizId);
-    const safeReviewSlug =
-      cleanSlugInput(reviewSlug) ||
-      extractSlugOnly(config.reviewSlug) ||
-      safeSlug;
+    const safeReviewSlug = extractSlugOnly(config.reviewSlug);
 
     const normalizedServices: SalonService[] = servicesList.map((svc, idx) => ({
       ...svc,
@@ -1554,7 +1671,7 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       ...config,
       id: persistentBizId,
       bookingSlug: safeSlug,
-      reviewSlug: safeReviewSlug,
+      ...(safeReviewSlug ? { reviewSlug: safeReviewSlug } : {}),
       name: businessName.trim(),
       logoUrl: logoUrl || '',
       country: selectedCountry,
@@ -1608,14 +1725,25 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         } catch {}
       }
 
-      const syncRes = await syncBusinessWithStatus(persistentBizId, updatedConfig, undefined, appointments);
-      if (!syncRes.ok) {
-        console.warn('[SAVE NOTICE] Server/cloud sync returned false, but local database persistence succeeded.');
-      }
+      const syncRes = await syncBusinessWithStatus(
+        persistentBizId,
+        updatedConfig,
+        undefined,
+        appointments,
+        undefined,
+        undefined,
+        {
+          saveSlugMode: 'config',
+          ownerUid: ownerHints.userId,
+          ownerEmail: ownerHints.email
+        }
+      );
 
       onUpdateConfig(updatedConfig, { skipRemoteSync: true });
       setCustomSlug(safeSlug);
-      setReviewSlug(safeReviewSlug);
+      if (safeReviewSlug) {
+        setReviewSlug(safeReviewSlug);
+      }
 
       if (selectedLanguage !== currentLanguage) {
         if (onUpdateLanguage) {
@@ -1625,25 +1753,31 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         }
       }
 
-      if (syncRes.firestoreErrorCode === 'slug-conflict') {
-        setLinkPublishStatus('conflict');
-        setSlugSaveError(st.linkUnavailableError);
-        setSavedToast(st.linkUnavailableError);
-        setTimeout(() => setSavedToast(null), 4500);
-      } else if (syncRes.firestoreOk) {
-        setLinkPublishStatus('published');
-        setSavedToast(st.changesSavedSuccess);
-        setTimeout(() => setSavedToast(null), 3500);
+      if (syncRes.configSaved || syncRes.firestoreOk) {
+        if (syncRes.bookingSlugStatus === 'conflict') {
+          setLinkPublishStatus('conflict');
+          setSlugSaveError(st.linkUnavailableError);
+          showToast(st.linkSlugConflictConfigSaved, 'warning', 5000);
+        } else {
+          if (syncRes.bookingSlugStatus === 'synced') {
+            setLinkPublishStatus('published');
+          }
+          showToast(st.changesSavedSuccess, 'success', 3500);
+        }
+      } else if (syncRes.firestoreErrorCode === 'resource-exhausted') {
+        setLinkPublishStatus('quota_limited');
+        showToast(st.linkSyncPendingWarning, 'warning', 4500);
+      } else if (syncRes.firestoreErrorCode === 'permission-denied') {
+        setLinkPublishStatus('pending_sync');
+        showToast(st.cloudSaveError, 'error', 4500);
       } else {
-        setLinkPublishStatus(syncRes.firestoreErrorCode === 'resource-exhausted' ? 'quota_limited' : 'pending_sync');
-        setSavedToast(st.linkSyncPendingWarning);
-        setTimeout(() => setSavedToast(null), 4500);
+        setLinkPublishStatus('pending_sync');
+        showToast(st.linkSyncPendingWarning, 'warning', 4500);
       }
     } catch (err) {
       console.error('[SAVE ALL ERROR]', err);
       const errorMsg = err instanceof Error ? err.message : t.common.errorOccurred;
-      setSavedToast(errorMsg);
-      setTimeout(() => setSavedToast(null), 4000);
+      showToast(errorMsg, 'error', 4000);
     } finally {
       setIsSaving(false);
     }
@@ -1651,11 +1785,34 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
 
   return (
     <div className="flex flex-col w-full min-w-0 max-w-full pb-32 px-4 sm:px-6 lg:px-8 pt-4 space-y-6 max-w-7xl mx-auto">
-      {/* Toast Notification */}
+      {/* Toast Notification (honest icon & styling per status) */}
       {savedToast && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-[#2e004e] text-white px-5 py-2.5 rounded-full shadow-2xl flex items-center gap-2 border border-[#f9b900] animate-in fade-in slide-in-from-top-4 duration-300">
-          <span className="material-symbols-outlined text-[#f9b900] text-lg">check_circle</span>
-          <span className="font-bold text-xs">{savedToast}</span>
+        <div
+          role={savedToast.type === 'success' ? 'status' : 'alert'}
+          className={`fixed top-20 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-2xl shadow-2xl flex items-center gap-2 border animate-in fade-in slide-in-from-top-4 duration-300 max-w-[calc(100vw-2rem)] ${
+            savedToast.type === 'error'
+              ? 'bg-[#4c0b16] text-rose-50 border-rose-400'
+              : savedToast.type === 'warning'
+              ? 'bg-[#3b1c00] text-amber-50 border-amber-400'
+              : 'bg-[#2e004e] text-white border-[#f9b900]'
+          }`}
+        >
+          <span
+            className={`material-symbols-outlined text-lg shrink-0 ${
+              savedToast.type === 'error'
+                ? 'text-rose-400'
+                : savedToast.type === 'warning'
+                ? 'text-amber-400'
+                : 'text-[#f9b900]'
+            }`}
+          >
+            {savedToast.type === 'error'
+              ? 'error'
+              : savedToast.type === 'warning'
+              ? 'warning'
+              : 'check_circle'}
+          </span>
+          <span className="font-bold text-xs leading-snug">{savedToast.message}</span>
         </div>
       )}
 

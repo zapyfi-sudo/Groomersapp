@@ -557,6 +557,9 @@ app.get('/api/slugs/:slug/check', (req, res) => {
   res.header('Cache-Control', 'no-cache, no-store, must-revalidate');
   const rawSlug = String(req.params.slug || '').trim();
   const currentBusinessId = String(req.query.businessId || '').trim();
+  const ownerUid = String(req.query.userId || '').trim();
+  const ownerEmail = String(req.query.email || '').trim().toLowerCase();
+  const hintName = String(req.query.businessName || '').trim().toLowerCase();
   const targetClean = cleanString(extractSlug(rawSlug) || rawSlug);
   const targetHyphen = slugifyHyphen(extractSlug(rawSlug) || rawSlug);
 
@@ -567,7 +570,27 @@ app.get('/api/slugs/:slug/check', (req, res) => {
 
   const db = readDb();
   for (const b of Object.values(db)) {
-    if (currentBusinessId && b.businessId === currentBusinessId) continue;
+    const recBizId = String(b.businessId || '').trim();
+    const recCfgId = String(b.config?.id || '').trim();
+    if (currentBusinessId && (recBizId === currentBusinessId || recCfgId === currentBusinessId)) {
+      continue;
+    }
+
+    // Legacy UID-keyed record for same owner + same business name/slug (never merge distinct biz_... SaaS accounts)
+    const isLegacyNonBiz = recBizId && !recBizId.startsWith('biz_') && recBizId !== 'default';
+    const recUid = String(b.config?.userId || '').trim();
+    const recEmail = String(b.config?.email || '').trim().toLowerCase();
+    const recName = String(b.config?.name || '').trim().toLowerCase();
+    if (
+      isLegacyNonBiz &&
+      ((ownerUid && (recBizId === ownerUid || (recUid && recUid === ownerUid))) ||
+        (ownerEmail && recEmail && recEmail === ownerEmail)) &&
+      hintName &&
+      recName === hintName
+    ) {
+      continue;
+    }
+
     const candidates = [b.config?.bookingSlug, b.config?.reviewSlug].filter(Boolean);
     const conflict = candidates.some((cand) => {
       const cClean = cleanString(extractSlug(cand) || cand);

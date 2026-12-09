@@ -787,7 +787,9 @@ export const esLA: Translations = {
     retryPublishBtn: 'Publicar / Reintentar sincronización',
     verifyingLink: 'Verificando enlace...',
     linkSyncPendingWarning: 'No pudimos confirmar la publicación pública en la nube en este momento. Tus datos locales están a salvo; pulsa reintentar para publicarlo.',
-    reviewLinkSyncPendingWarning: 'No pudimos publicar el enlace de calificaciones en la nube. Pulsa guardar de nuevo cuando tengas conexión.'
+    reviewLinkSyncPendingWarning: 'No pudimos publicar el enlace de calificaciones en la nube. Pulsa guardar de nuevo cuando tengas conexión.',
+    linkSlugConflictConfigSaved: '¡Cambios del negocio guardados en la nube! Tu enlace público necesita elegir un identificador disponible en Enlace para clientes.',
+    cloudSaveError: 'Ocurrió un error al guardar en la nube. Verifica tu conexión e intenta nuevamente.'
   },
 
   managers: {

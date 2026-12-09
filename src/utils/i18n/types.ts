@@ -827,6 +827,8 @@ export interface Translations {
     verifyingLink: string;
     linkSyncPendingWarning: string;
     reviewLinkSyncPendingWarning: string;
+    linkSlugConflictConfigSaved: string;
+    cloudSaveError: string;
   };
 
   // Service & Medication Managers & Modals

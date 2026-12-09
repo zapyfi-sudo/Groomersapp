@@ -787,7 +787,9 @@ export const en: Translations = {
     retryPublishBtn: 'Publish / Retry sync',
     verifyingLink: 'Verifying link...',
     linkSyncPendingWarning: 'Could not confirm public cloud publication right now. Local changes are saved; click retry to publish online.',
-    reviewLinkSyncPendingWarning: 'Could not publish the review link to the cloud. Please click save again when online.'
+    reviewLinkSyncPendingWarning: 'Could not publish the review link to the cloud. Please click save again when online.',
+    linkSlugConflictConfigSaved: 'Business settings saved to the cloud! Choose an available handle for your booking link in Share Agenda.',
+    cloudSaveError: 'Could not save to the cloud. Please check your connection and try again.'
   },
 
   managers: {

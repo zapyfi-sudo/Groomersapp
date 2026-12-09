@@ -787,7 +787,9 @@ export const pt: Translations = {
     retryPublishBtn: 'Publicar / Tentar novamente',
     verifyingLink: 'Verificando link...',
     linkSyncPendingWarning: 'Não foi possível confirmar a publicação pública na nuvem agora. Suas alterações locais estão salvas; clique para tentar publicar novamente.',
-    reviewLinkSyncPendingWarning: 'Não foi possível publicar o link de avaliações na nuvem. Clique em salvar novamente quando estiver conectado.'
+    reviewLinkSyncPendingWarning: 'Não foi possível publicar o link de avaliações na nuvem. Clique em salvar novamente quando estiver conectado.',
+    linkSlugConflictConfigSaved: 'Alterações do negócio salvas na nuvem! Escolha um identificador disponível para o seu link em Link para clientes.',
+    cloudSaveError: 'Ocorreu um erro ao salvar na nuvem. Verifique sua conexão e tente novamente.'
   },
 
   managers: {

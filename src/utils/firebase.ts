@@ -341,11 +341,33 @@ export interface PublicBusinessDoc {
   updatedAt: string;
 }
 
+export type SaveSlugMode = 'config' | 'booking_slug' | 'review_slug' | 'all';
+
+export type SlugSyncStatus = 'synced' | 'conflict' | 'pending' | 'skipped';
+
+export interface SaveBusinessOptions {
+  saveSlugMode?: SaveSlugMode;
+  ownerUid?: string;
+  ownerEmail?: string;
+}
+
+export interface SlugOwnershipHints {
+  checkType?: 'booking' | 'review' | 'any';
+  userId?: string;
+  email?: string;
+  businessName?: string;
+}
+
 export interface FirestoreSaveResult {
   success: boolean;
+  configSaved?: boolean;
+  slugSyncStatus?: SlugSyncStatus;
+  bookingSlugStatus?: SlugSyncStatus;
+  reviewSlugStatus?: SlugSyncStatus;
   errorCode?: 'slug-conflict' | 'resource-exhausted' | 'permission-denied' | 'timeout' | 'unknown';
   errorMessage?: string;
   conflictBusinessName?: string;
+  conflictSlugType?: 'booking' | 'review';
 }
 
 export type PublicLinkVerificationStatus =
@@ -362,6 +384,7 @@ export interface PublicLinkVerificationResult {
   conflictBusinessName?: string;
   hasPublicDoc?: boolean;
   hasSlugDoc?: boolean;
+  aliasBusinessId?: string;
 }
 
 export function buildPublicSlugCandidates(slugOrId?: string): string[] {
@@ -879,46 +902,158 @@ export async function findBusinessByOwner(
 }
 
 /**
- * Checks whether a booking slug is already registered to a DIFFERENT business.
+ * Determines whether a Firestore business/publicBusiness document belongs to the SAME business
+ * (canonical businessId match, config.id match, or legacy UID-keyed document for the same owner/business).
+ * Never conflates two distinct SaaS businesses (`biz_...`) owned by the same user.
+ */
+function isSameBusinessRecord(
+  docId: string,
+  docData: Record<string, any> | null | undefined,
+  currentBusinessId: string,
+  ownerHints?: { userId?: string; email?: string; businessName?: string; slug?: string }
+): boolean {
+  const cleanCurrent = String(currentBusinessId || '').trim();
+  const cleanDocId = String(docId || '').trim();
+  if (!cleanCurrent || !cleanDocId) return false;
+  if (cleanDocId === cleanCurrent) return true;
+  if (!docData) return false;
+  if (docData.businessId === cleanCurrent) return true;
+  if (docData.config?.id === cleanCurrent) return true;
+
+  // Legacy UID-keyed single-business document (docId is not a separate `biz_...` SaaS business)
+  const isLegacyNonBizDoc = !cleanDocId.startsWith('biz_') && cleanDocId !== 'default';
+  const docUid = String(docData.config?.userId || docData.userId || '').trim();
+  const docEmail = String(docData.config?.email || docData.email || '').trim().toLowerCase();
+  const hintUid = String(ownerHints?.userId || '').trim();
+  const hintEmail = String(ownerHints?.email || '').trim().toLowerCase();
+
+  const matchesOwner =
+    (Boolean(hintUid) && (cleanDocId === hintUid || (Boolean(docUid) && docUid === hintUid))) ||
+    (Boolean(hintEmail) && Boolean(docEmail) && docEmail === hintEmail);
+
+  if (isLegacyNonBizDoc && matchesOwner) {
+    const docBizRef = String(docData.businessId || '').trim();
+    if (!docBizRef || docBizRef === cleanDocId || docBizRef === cleanCurrent) {
+      const docName = String(docData.config?.name || docData.name || '').trim().toLowerCase();
+      const hintName = String(ownerHints?.businessName || '').trim().toLowerCase();
+      const docSlug = extractSlugOnly(docData.bookingSlug || docData.config?.bookingSlug);
+      const hintSlug = extractSlugOnly(ownerHints?.slug);
+      if ((hintName && docName === hintName) || (hintSlug && docSlug === hintSlug)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+async function resolveSlugDocOwnership(
+  slug: string,
+  currentBusinessId: string,
+  ownerHints?: { userId?: string; email?: string; businessName?: string }
+): Promise<{
+  state: 'free' | 'owned_by_self' | 'owned_by_alias' | 'conflict';
+  slugDocData?: Record<string, any> | null;
+  aliasBusinessId?: string;
+  conflictBusinessName?: string;
+}> {
+  const slugRef = doc(db, 'slugs', slug);
+  const slugSnap = await getDoc(slugRef);
+  if (!slugSnap.exists()) {
+    return { state: 'free', slugDocData: null };
+  }
+
+  const data = slugSnap.data() || {};
+  const mappedBizId = String(data.businessId || '').trim();
+  if (!mappedBizId || mappedBizId === currentBusinessId) {
+    return { state: 'owned_by_self', slugDocData: data };
+  }
+
+  // Check if mappedBizId is actually an alias doc for this exact same business
+  try {
+    const [bizSnap, pubSnap] = await Promise.all([
+      getDoc(doc(db, 'businesses', mappedBizId)).catch(() => null),
+      getDoc(doc(db, 'publicBusinesses', mappedBizId)).catch(() => null)
+    ]);
+    const aliasData =
+      (bizSnap && bizSnap.exists() ? bizSnap.data() : null) ||
+      (pubSnap && pubSnap.exists() ? pubSnap.data() : null);
+
+    if (
+      aliasData &&
+      isSameBusinessRecord(mappedBizId, aliasData, currentBusinessId, {
+        ...ownerHints,
+        slug
+      })
+    ) {
+      return {
+        state: 'owned_by_alias',
+        slugDocData: data,
+        aliasBusinessId: mappedBizId
+      };
+    }
+
+    const realName =
+      aliasData?.config?.name || aliasData?.name || data.businessName || 'Otro negocio';
+    return {
+      state: 'conflict',
+      slugDocData: data,
+      conflictBusinessName: realName
+    };
+  } catch {
+    return {
+      state: 'conflict',
+      slugDocData: data,
+      conflictBusinessName: data.businessName || 'Otro negocio'
+    };
+  }
+}
+
+/**
+ * Checks whether a slug is already registered to a genuinely DIFFERENT business.
+ * Recognizes canonical IDs, `config.id` aliases, and legacy UID-keyed documents belonging to the same business.
  */
 export async function checkSlugAvailabilityInFirestore(
   slug: string,
-  currentBusinessId: string
+  currentBusinessId: string,
+  options?: SlugOwnershipHints
 ): Promise<{ available: boolean; conflictBusinessName?: string }> {
   const clean = cleanSlugInput(slug);
   if (!clean) return { available: false };
 
-  try {
-    // 1. Direct slug mapping lookup
-    const slugDocRef = doc(db, 'slugs', clean);
-    const slugSnap = await getDoc(slugDocRef);
+  const ownerHints = {
+    userId: options?.userId || auth?.currentUser?.uid || undefined,
+    email: options?.email || auth?.currentUser?.email || undefined,
+    businessName: options?.businessName,
+    slug: clean
+  };
 
-    if (slugSnap.exists()) {
-      const data = slugSnap.data();
-      if (data && data.businessId && data.businessId !== currentBusinessId) {
-        // Fetch conflicting business name
-        const conflictBizSnap = await getDoc(doc(db, 'businesses', data.businessId));
-        const conflictName = conflictBizSnap.exists()
-          ? conflictBizSnap.data()?.name || 'Otro negocio'
-          : 'Otro negocio';
-        return { available: false, conflictBusinessName: conflictName };
-      }
+  try {
+    // 1. Direct slug mapping lookup (with alias verification)
+    const ownership = await resolveSlugDocOwnership(clean, currentBusinessId, ownerHints);
+    if (ownership.state === 'conflict') {
+      return {
+        available: false,
+        conflictBusinessName: ownership.conflictBusinessName || 'Otro negocio'
+      };
     }
 
-    // 2. Query businesses collection for both bookingSlug and reviewSlug
-    const [qBookingSnap, qReviewSnap] = await Promise.all([
-      getDocs(query(collection(db, 'businesses'), where('bookingSlug', '==', clean))),
-      getDocs(query(collection(db, 'businesses'), where('reviewSlug', '==', clean)))
+    // 2. Query businesses & publicBusinesses collections for matching bookingSlug / reviewSlug
+    const [qBookingSnap, qReviewSnap, qPubBookingSnap] = await Promise.all([
+      getDocs(query(collection(db, 'businesses'), where('bookingSlug', '==', clean), limit(5))),
+      getDocs(query(collection(db, 'businesses'), where('reviewSlug', '==', clean), limit(5))),
+      getDocs(query(collection(db, 'publicBusinesses'), where('bookingSlug', '==', clean), limit(5)))
     ]);
 
-    for (const d of [...qBookingSnap.docs, ...qReviewSnap.docs]) {
-      if (d.id !== currentBusinessId) {
-        const bizData = d.data();
-        return {
-          available: false,
-          conflictBusinessName: bizData?.name || 'Otro negocio'
-        };
+    for (const d of [...qBookingSnap.docs, ...qReviewSnap.docs, ...qPubBookingSnap.docs]) {
+      const bizData = d.data();
+      if (isSameBusinessRecord(d.id, bizData, currentBusinessId, ownerHints)) {
+        continue;
       }
+      return {
+        available: false,
+        conflictBusinessName: bizData?.config?.name || bizData?.name || 'Otro negocio'
+      };
     }
 
     return { available: true };
@@ -934,33 +1069,50 @@ export async function saveBusinessToFirestoreWithResult(
   businessId: string,
   config: SalonConfig,
   _appointments?: Appointment[],
-  _pets?: Pet[]
+  _pets?: Pet[],
+  options?: SaveBusinessOptions
 ): Promise<FirestoreSaveResult> {
   if (isQuotaExhausted()) {
     return {
       success: false,
+      configSaved: false,
+      slugSyncStatus: 'pending',
       errorCode: 'resource-exhausted',
       errorMessage: 'Cuota diaria de escritura en la nube alcanzada temporalmente.'
     };
   }
-  const cleanId = businessId || config.id || 'biz_main';
-  const cleanSlug =
+
+  const saveSlugMode: SaveSlugMode = options?.saveSlugMode || 'config';
+  const cleanId = String(businessId || config.id || 'biz_main').trim().slice(0, 128) || 'biz_main';
+  const safeName = (config.name || 'Groomer Aida').trim().slice(0, 160) || 'Groomer Aida';
+  const cleanSlug = (
     extractSlugOnly(config.bookingSlug) ||
     cleanSlugInput(config.bookingSlug) ||
-    slugify(config.name || 'salon', 'salon');
-  const cleanReviewSlug =
+    slugify(safeName, 'salon')
+  ).slice(0, 128);
+  const rawExplicitReviewSlug = (
     extractSlugOnly(config.reviewSlug) ||
     cleanSlugInput(config.reviewSlug) ||
-    '';
+    ''
+  ).slice(0, 128);
+  const cleanReviewSlug = rawExplicitReviewSlug;
+
+  const ownerHints = {
+    userId: options?.ownerUid || config.userId || auth?.currentUser?.uid || undefined,
+    email: options?.ownerEmail || config.email || auth?.currentUser?.email || undefined,
+    businessName: safeName,
+    slug: cleanSlug
+  };
 
   const now = new Date().toISOString();
+  const safeUpdatedAt = String(config.updatedAt || now).slice(0, 64);
 
   // Normalize services so each has a unique ID and is bound to businessId
   const sanitizedServices: SalonService[] = (config.services || []).map((s, idx) => ({
     ...s,
     id: s.id || `svc-${Date.now()}-${idx}`,
     businessId: cleanId,
-    name: (s.name || '').trim(),
+    name: (s.name || '').trim().slice(0, 160),
     durationMin: Number(s.durationMin) || 60,
     price: Number(s.price) || 0,
     pricingType: s.pricingType || 'unico',
@@ -973,7 +1125,7 @@ export async function saveBusinessToFirestoreWithResult(
   const sanitizedMedications: MedicationProduct[] = (config.medicationProducts || []).map((m, idx) => ({
     ...m,
     id: m.id || `med-${Date.now()}-${idx}`,
-    name: (m.name || '').trim(),
+    name: (m.name || '').trim().slice(0, 160),
     price: Number(m.price) || 0,
     active: m.active !== false
   }));
@@ -992,7 +1144,7 @@ export async function saveBusinessToFirestoreWithResult(
     bookingSlug: cleanSlug,
     ...(cleanReviewSlug ? { reviewSlug: cleanReviewSlug } : {}),
     ...(config.language ? { language: config.language } : {}),
-    name: (config.name || 'Groomer Aida').trim(),
+    name: safeName,
     country: config.country !== undefined ? String(config.country).trim() : '',
     city: config.city !== undefined ? String(config.city).trim() : '',
     address: config.address !== undefined ? String(config.address).trim() : '',
@@ -1000,7 +1152,7 @@ export async function saveBusinessToFirestoreWithResult(
     medicationProducts: sanitizedMedications,
     whatsappTemplates: sanitizedTemplates,
     reviews: normalizeAndMergeReviews(cleanId, config.reviews),
-    updatedAt: config.updatedAt || now
+    updatedAt: safeUpdatedAt
   };
 
   const businessData: FirestoreBusinessData = {
@@ -1012,37 +1164,130 @@ export async function saveBusinessToFirestoreWithResult(
     config: cleanConfig,
     services: sanitizedServices,
     medicationProducts: sanitizedMedications,
-    updatedAt: cleanConfig.updatedAt || now
+    updatedAt: safeUpdatedAt
+  };
+
+  const syncSingleSlugMapping = async (
+    targetSlug: string,
+    type: 'booking' | 'review',
+    strictOwnership: boolean
+  ): Promise<{
+    status: SlugSyncStatus;
+    conflictBusinessName?: string;
+    aliasBusinessId?: string;
+  }> => {
+    if (!targetSlug) return { status: 'skipped' };
+
+    try {
+      const ownership = await resolveSlugDocOwnership(targetSlug, cleanId, ownerHints);
+
+      if (ownership.state === 'conflict') {
+        return {
+          status: 'conflict',
+          conflictBusinessName: ownership.conflictBusinessName || 'Otro negocio'
+        };
+      }
+
+      if (ownership.state === 'owned_by_alias') {
+        // Already mapped to an alias document belonging to this same business; do not rewrite immutable businessId
+        return {
+          status: 'synced',
+          aliasBusinessId: ownership.aliasBusinessId
+        };
+      }
+
+      const slugRef = doc(db, 'slugs', targetSlug);
+      if (ownership.state === 'owned_by_self') {
+        const existingData = ownership.slugDocData || {};
+        // Avoid redundant write when slug mapping metadata is already current
+        if (existingData.businessName === cleanConfig.name && existingData.type === type) {
+          return { status: 'synced' };
+        }
+        await setDoc(
+          slugRef,
+          cleanFirestoreData({
+            slug: targetSlug,
+            businessId: cleanId,
+            businessName: cleanConfig.name,
+            type,
+            updatedAt: now.slice(0, 64)
+          }),
+          { merge: true }
+        );
+        return { status: 'synced' };
+      }
+
+      // ownership.state === 'free': claim via create
+      await setDoc(
+        slugRef,
+        cleanFirestoreData({
+          slug: targetSlug,
+          businessId: cleanId,
+          businessName: cleanConfig.name,
+          type,
+          updatedAt: now.slice(0, 64)
+        })
+      );
+      return { status: 'synced' };
+    } catch (slugErr: any) {
+      if (slugErr?.code === 'permission-denied') {
+        // Because payload lengths and schema are strictly enforced above, permission-denied on slugs/{slug}
+        // means an existing slug document belongs to another businessId.
+        return {
+          status: 'conflict',
+          conflictBusinessName: 'Otro negocio'
+        };
+      }
+      const qKind = classifyQuotaError(slugErr);
+      if (qKind === 'read' || qKind === 'unknown') {
+        markReadQuotaExhausted();
+      }
+      if (qKind === 'write') {
+        markQuotaExhausted();
+      }
+      if (strictOwnership) {
+        throw slugErr;
+      }
+      return { status: 'pending' };
+    }
   };
 
   const executeSave = async (): Promise<FirestoreSaveResult> => {
     try {
-      const slugEntries: Array<{ slug: string; type: string }> = [];
-      if (cleanSlug) slugEntries.push({ slug: cleanSlug, type: 'booking' });
-      if (cleanReviewSlug && cleanReviewSlug !== cleanSlug) {
-        slugEntries.push({ slug: cleanReviewSlug, type: 'review' });
-      }
-
-      // 0. Check cross-tenant slug ownership BEFORE overwriting slugs/{slug}
-      for (const entry of slugEntries) {
-        try {
-          const existingSlugSnap = await getDoc(doc(db, 'slugs', entry.slug));
-          if (existingSlugSnap.exists()) {
-            const existingData = existingSlugSnap.data();
-            if (existingData?.businessId && existingData.businessId !== cleanId) {
-              return {
-                success: false,
-                errorCode: 'slug-conflict',
-                conflictBusinessName: existingData.businessName || 'Otro negocio',
-                errorMessage: `El identificador "${entry.slug}" ya pertenece a otro negocio.`
-              };
-            }
-          }
-        } catch (slugReadErr: any) {
-          const qKind = classifyQuotaError(slugReadErr);
-          if (qKind === 'read' || qKind === 'unknown') {
-            markReadQuotaExhausted();
-          }
+      // STRICT SLUG VALIDATION PATH (only when user explicitly creates/changes a booking or review link handle)
+      if (saveSlugMode === 'booking_slug') {
+        const avail = await checkSlugAvailabilityInFirestore(cleanSlug, cleanId, {
+          checkType: 'booking',
+          ...ownerHints
+        });
+        if (!avail.available) {
+          return {
+            success: false,
+            configSaved: false,
+            slugSyncStatus: 'conflict',
+            bookingSlugStatus: 'conflict',
+            conflictSlugType: 'booking',
+            conflictBusinessName: avail.conflictBusinessName || 'Otro negocio',
+            errorCode: 'slug-conflict',
+            errorMessage: `El identificador "${cleanSlug}" ya está siendo usado por otro negocio.`
+          };
+        }
+      } else if (saveSlugMode === 'review_slug' && cleanReviewSlug) {
+        const avail = await checkSlugAvailabilityInFirestore(cleanReviewSlug, cleanId, {
+          checkType: 'review',
+          ...ownerHints
+        });
+        if (!avail.available) {
+          return {
+            success: false,
+            configSaved: false,
+            slugSyncStatus: 'conflict',
+            reviewSlugStatus: 'conflict',
+            conflictSlugType: 'review',
+            conflictBusinessName: avail.conflictBusinessName || 'Otro negocio',
+            errorCode: 'slug-conflict',
+            errorMessage: `El identificador "${cleanReviewSlug}" ya está siendo usado por otro negocio.`
+          };
         }
       }
 
@@ -1080,47 +1325,24 @@ export async function saveBusinessToFirestoreWithResult(
 
       const publicPayload = buildPublicBusinessPayload(cleanId, cleanConfig);
 
+      // Single write + at most 1 map-cleanup updateDoc on businesses/{cleanId};
+      // full atomic root replace on publicBusinesses/{cleanId} in 1 write (occupancy subcollection untouched).
       const rootWritePromise = setDoc(bizRef, payloadToSave, { merge: true }).then(async () => {
+        const mapUpdates: Record<string, any> = {};
         if (!cleanConfig.dailyQuotaByDay || Object.keys(cleanConfig.dailyQuotaByDay).length === 0) {
-          await updateDoc(bizRef, { 'config.dailyQuotaByDay': {} }).catch(() => {});
+          mapUpdates['config.dailyQuotaByDay'] = {};
         }
         if (cleanConfig.customHoursByDay !== undefined) {
-          await updateDoc(bizRef, {
-            'config.customHoursByDay': cleanFirestoreData(cleanConfig.customHoursByDay)
-          }).catch(() => {});
+          mapUpdates['config.customHoursByDay'] = cleanFirestoreData(cleanConfig.customHoursByDay);
+        }
+        if (Object.keys(mapUpdates).length > 0) {
+          await updateDoc(bizRef, mapUpdates).catch(() => {});
         }
       });
 
-      const pubWritePromise = setDoc(pubRef, publicPayload, { merge: true }).then(async () => {
-        if (!cleanConfig.dailyQuotaByDay || Object.keys(cleanConfig.dailyQuotaByDay).length === 0) {
-          await updateDoc(pubRef, { 'config.dailyQuotaByDay': {} }).catch(() => {});
-        }
-        if (cleanConfig.customHoursByDay !== undefined) {
-          await updateDoc(pubRef, {
-            'config.customHoursByDay': cleanFirestoreData(cleanConfig.customHoursByDay)
-          }).catch(() => {});
-        }
-      });
+      const pubWritePromise = setDoc(pubRef, publicPayload);
 
-      // Strictly require EVERY slug write to succeed — never mask slug write failure in Promise.allSettled!
-      const slugWritesPromise = Promise.all(
-        slugEntries.map((entry) => {
-          const slugRef = doc(db, 'slugs', entry.slug);
-          return setDoc(
-            slugRef,
-            cleanFirestoreData({
-              slug: entry.slug,
-              businessId: cleanId,
-              businessName: cleanConfig.name,
-              type: entry.type,
-              updatedAt: now
-            }),
-            { merge: true }
-          );
-        })
-      );
-
-      // Persist services & medications subcollections without unnecessary unconditional reads
+      // Persist services & medications subcollections in the background without blocking config saves
       const subcollectionPromise = (async () => {
         try {
           const batch = writeBatch(db);
@@ -1142,22 +1364,107 @@ export async function saveBusinessToFirestoreWithResult(
         }
       })();
 
-      await Promise.all([rootWritePromise, pubWritePromise, slugWritesPromise]);
+      // Always confirm general business config + publicBusinesses BEFORE / independently of slug registration
+      await Promise.all([rootWritePromise, pubWritePromise]);
       await Promise.race([
         subcollectionPromise,
-        new Promise<void>((resolve) => setTimeout(resolve, 2000))
+        new Promise<void>((resolve) => setTimeout(resolve, 1500))
       ]);
 
+      // 2. Handle slug synchronization according to saveSlugMode
+      let bookingSlugRes: { status: SlugSyncStatus; conflictBusinessName?: string; aliasBusinessId?: string } = {
+        status: 'skipped'
+      };
+      let reviewSlugRes: { status: SlugSyncStatus; conflictBusinessName?: string; aliasBusinessId?: string } = {
+        status: 'skipped'
+      };
+
+      if (saveSlugMode === 'booking_slug') {
+        bookingSlugRes = await syncSingleSlugMapping(cleanSlug, 'booking', false);
+        if (bookingSlugRes.status === 'conflict') {
+          return {
+            success: false,
+            configSaved: true,
+            slugSyncStatus: 'conflict',
+            bookingSlugStatus: 'conflict',
+            conflictSlugType: 'booking',
+            conflictBusinessName: bookingSlugRes.conflictBusinessName || 'Otro negocio',
+            errorCode: 'slug-conflict',
+            errorMessage: `El identificador "${cleanSlug}" ya está siendo usado por otro negocio.`
+          };
+        }
+      } else if (saveSlugMode === 'review_slug') {
+        if (cleanReviewSlug) {
+          reviewSlugRes = await syncSingleSlugMapping(
+            cleanReviewSlug,
+            cleanReviewSlug === cleanSlug ? 'booking' : 'review',
+            false
+          );
+          if (reviewSlugRes.status === 'conflict') {
+            return {
+              success: false,
+              configSaved: true,
+              slugSyncStatus: 'conflict',
+              reviewSlugStatus: 'conflict',
+              conflictSlugType: 'review',
+              conflictBusinessName: reviewSlugRes.conflictBusinessName || 'Otro negocio',
+              errorCode: 'slug-conflict',
+              errorMessage: `El identificador "${cleanReviewSlug}" ya está siendo usado por otro negocio.`
+            };
+          }
+        }
+      } else {
+        // saveSlugMode === 'config' or 'all':
+        // Non-blocking best-effort sync of slug mapping.
+        // NEVER fail or abort general business configuration saves because of slug checks/conflicts!
+        bookingSlugRes = cleanSlug
+          ? await syncSingleSlugMapping(cleanSlug, 'booking', false)
+          : { status: 'skipped' };
+
+        if (cleanReviewSlug && cleanReviewSlug !== cleanSlug && config.reviewSlug) {
+          reviewSlugRes = await syncSingleSlugMapping(cleanReviewSlug, 'review', false);
+        }
+      }
+
+      // If slug points to a legacy alias ID for this exact same business, keep that alias's publicBusinesses projection updated too!
+      const aliasTargetId = bookingSlugRes.aliasBusinessId || reviewSlugRes.aliasBusinessId;
+      if (aliasTargetId && aliasTargetId !== cleanId) {
+        const aliasPublicPayload = buildPublicBusinessPayload(aliasTargetId, {
+          ...cleanConfig,
+          id: aliasTargetId
+        });
+        await setDoc(doc(db, 'publicBusinesses', aliasTargetId), aliasPublicPayload).catch(() => {});
+      }
+
+      const overallSlugStatus: SlugSyncStatus =
+        bookingSlugRes.status === 'conflict'
+          ? 'conflict'
+          : bookingSlugRes.status === 'pending'
+          ? 'pending'
+          : 'synced';
+
       console.log(
-        `[FIRESTORE SUCCESS] Business "${cleanConfig.name}" (${cleanId}) published to businesses, publicBusinesses, and slugs "${cleanSlug}".`
+        `[FIRESTORE SUCCESS] Business "${cleanConfig.name}" (${cleanId}) saved (mode=${saveSlugMode}, slugStatus=${overallSlugStatus}).`
       );
-      return { success: true };
+
+      return {
+        success: true,
+        configSaved: true,
+        slugSyncStatus: overallSlugStatus,
+        bookingSlugStatus: bookingSlugRes.status,
+        reviewSlugStatus: reviewSlugRes.status,
+        ...(bookingSlugRes.status === 'conflict'
+          ? { conflictBusinessName: bookingSlugRes.conflictBusinessName, conflictSlugType: 'booking' as const }
+          : {})
+      };
     } catch (err: any) {
       const quotaKind = classifyQuotaError(err);
       if (quotaKind) {
         markQuotaExhausted();
         return {
           success: false,
+          configSaved: false,
+          slugSyncStatus: 'pending',
           errorCode: 'resource-exhausted',
           errorMessage: err?.message || 'Cuota de Firestore agotada temporalmente.'
         };
@@ -1165,13 +1472,17 @@ export async function saveBusinessToFirestoreWithResult(
       if (err?.code === 'permission-denied') {
         return {
           success: false,
+          configSaved: false,
+          slugSyncStatus: 'pending',
           errorCode: 'permission-denied',
-          errorMessage: err?.message || 'Permiso denegado al publicar el enlace en la nube.'
+          errorMessage: err?.message || 'Permiso denegado al guardar en la nube.'
         };
       }
       console.error('[FIRESTORE SAVE ERROR]', err);
       return {
         success: false,
+        configSaved: false,
+        slugSyncStatus: 'pending',
         errorCode: 'unknown',
         errorMessage: err?.message || 'Error al guardar en la nube.'
       };
@@ -1180,13 +1491,15 @@ export async function saveBusinessToFirestoreWithResult(
 
   const timeoutPromise = new Promise<FirestoreSaveResult>((resolve) => {
     setTimeout(() => {
-      console.warn('[FIRESTORE SAVE TIMEOUT] Remote Firestore save exceeded 9000ms');
+      console.warn('[FIRESTORE SAVE TIMEOUT] Remote Firestore save exceeded 9500ms');
       resolve({
         success: false,
+        configSaved: false,
+        slugSyncStatus: 'pending',
         errorCode: 'timeout',
         errorMessage: 'Tiempo de espera agotado al sincronizar con la nube.'
       });
-    }, 9000);
+    }, 9500);
   });
 
   return Promise.race([executeSave(), timeoutPromise]);
@@ -1199,18 +1512,21 @@ export async function saveBusinessToFirestore(
   businessId: string,
   config: SalonConfig,
   appointments?: Appointment[],
-  pets?: Pet[]
+  pets?: Pet[],
+  options?: SaveBusinessOptions
 ): Promise<boolean> {
-  const res = await saveBusinessToFirestoreWithResult(businessId, config, appointments, pets);
+  const res = await saveBusinessToFirestoreWithResult(businessId, config, appointments, pets, options);
   return res.success;
 }
 
 /**
- * Verifies remotely whether both slugs/{slug} and publicBusinesses/{businessId} exist and match this businessId.
+ * Verifies remotely whether both slugs/{slug} and publicBusinesses/{businessId} exist and match this businessId
+ * (including verified same-business legacy alias documents).
  */
 export async function verifyPublicLinkInFirestore(
   businessId: string,
-  slug: string
+  slug: string,
+  ownerHints?: { userId?: string; email?: string; businessName?: string }
 ): Promise<PublicLinkVerificationResult> {
   const cleanId = String(businessId || '').trim();
   const cleanSlug = extractSlugOnly(slug) || cleanSlugInput(slug) || String(slug || '').trim();
@@ -1222,34 +1538,48 @@ export async function verifyPublicLinkInFirestore(
   }
 
   try {
-    const [slugSnap, pubSnap] = await Promise.all([
-      getDoc(doc(db, 'slugs', cleanSlug)),
+    const [ownership, pubSnap] = await Promise.all([
+      resolveSlugDocOwnership(cleanSlug, cleanId, {
+        userId: ownerHints?.userId || auth?.currentUser?.uid || undefined,
+        email: ownerHints?.email || auth?.currentUser?.email || undefined,
+        businessName: ownerHints?.businessName
+      }),
       getDoc(doc(db, 'publicBusinesses', cleanId))
     ]);
 
-    const slugData = slugSnap.exists() ? slugSnap.data() : null;
-    const hasSlugDoc = Boolean(slugData && slugData.businessId === cleanId);
-    const hasConflict = Boolean(slugData && slugData.businessId && slugData.businessId !== cleanId);
     const hasPublicDoc = pubSnap.exists();
 
-    if (hasConflict) {
+    if (ownership.state === 'conflict') {
       return {
         status: 'conflict',
         slug: cleanSlug,
-        conflictBusinessName: slugData?.businessName || 'Otro negocio',
+        conflictBusinessName: ownership.conflictBusinessName || 'Otro negocio',
         hasPublicDoc,
         hasSlugDoc: false
       };
     }
 
-    if (!hasSlugDoc) {
+    if (ownership.state === 'free') {
       return { status: 'missing_slug', slug: cleanSlug, hasPublicDoc, hasSlugDoc: false };
     }
+
     if (!hasPublicDoc) {
-      return { status: 'missing_business', slug: cleanSlug, hasPublicDoc: false, hasSlugDoc: true };
+      return {
+        status: 'missing_business',
+        slug: cleanSlug,
+        hasPublicDoc: false,
+        hasSlugDoc: true,
+        aliasBusinessId: ownership.aliasBusinessId
+      };
     }
 
-    return { status: 'published', slug: cleanSlug, hasPublicDoc: true, hasSlugDoc: true };
+    return {
+      status: 'published',
+      slug: cleanSlug,
+      hasPublicDoc: true,
+      hasSlugDoc: true,
+      aliasBusinessId: ownership.aliasBusinessId
+    };
   } catch (err: any) {
     recordReadFailure(err);
     if (getLastFirestoreReadErrorKind() === 'quota-exceeded') {
@@ -1264,9 +1594,13 @@ export async function verifyPublicLinkInFirestore(
  */
 export async function repairPublicBusinessInFirestore(
   businessId: string,
-  config: SalonConfig
+  config: SalonConfig,
+  options?: SaveBusinessOptions
 ): Promise<FirestoreSaveResult> {
-  return saveBusinessToFirestoreWithResult(businessId, config);
+  return saveBusinessToFirestoreWithResult(businessId, config, undefined, undefined, {
+    saveSlugMode: 'config',
+    ...options
+  });
 }
 
 /**

@@ -440,7 +440,9 @@ export default function App() {
                     : (profile.config.address !== undefined ? profile.config.address : prev.address),
                   language: isValidAppLanguage(resolvedLanguage) ? resolvedLanguage : prev.language,
                   currency: prev.currency || profile.config.currency,
-                  bookingSlug: profile.config.bookingSlug || prev.bookingSlug,
+                  bookingSlug: localStrictlyNewer
+                    ? (prev.bookingSlug || profile.config.bookingSlug)
+                    : (profile.config.bookingSlug || prev.bookingSlug),
                   reviewSlug: localStrictlyNewer
                     ? (prev.reviewSlug || profile.config.reviewSlug)
                     : (profile.config.reviewSlug || prev.reviewSlug),
@@ -1027,7 +1029,9 @@ export default function App() {
               ? (prev.address !== undefined ? prev.address : profile.config.address)
               : (profile.config.address !== undefined ? profile.config.address : prev.address),
             language: isValidAppLanguage(resolvedLang) ? resolvedLang : prev.language,
-            bookingSlug: profile.config.bookingSlug || prev.bookingSlug,
+            bookingSlug: localStrictlyNewer
+              ? (prev.bookingSlug || profile.config.bookingSlug)
+              : (profile.config.bookingSlug || prev.bookingSlug),
             reviewSlug: localStrictlyNewer
               ? (prev.reviewSlug || profile.config.reviewSlug)
               : (profile.config.reviewSlug || prev.reviewSlug),
