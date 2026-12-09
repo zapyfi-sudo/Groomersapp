@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { SalonConfig, SalonService, Appointment, Pet, BehaviorMood } from '../types';
 import {
   fetchBusinessProfileWithStatus,
@@ -14,13 +14,16 @@ import { getSyncActiveData } from '../utils/saasDb';
 import { HOTLINK_IMAGES } from '../mockData';
 import { formatPrice } from '../utils/priceUtils';
 import {
-  parseTimeToMinutes,
   isDateMatching,
   isSpecificTimeBookingEnabled,
   getConfiguredGeneralHours,
   getDailyQuotaAvailability,
-  isAppointmentConsumingQuota,
-  isArrivalOrderAppointment
+  generateAvailableTimeSlots,
+  isArrivalOrderAppointment,
+  buildDayScheduleFromGeneral,
+  formatDayScheduleSummary,
+  resolveScheduleForDate,
+  getWeekdayFullName
 } from '../utils/scheduleUtils';
 import { extractSlugOnly } from '../utils/slugUtils';
 import { normalizeAndMergeReviews, calculateReviewStats, parseTimestampMs, mergeAppointments } from '../utils/syncHelpers';
@@ -80,6 +83,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
   const [selectedMedicationIds, setSelectedMedicationIds] = useState<string[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
   const [createdAppointment, setCreatedAppointment] = useState<Appointment | null>(null);
 
   // Gallery viewer state for service additional photos
@@ -310,6 +314,26 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
                 activeDays: localStrictlyNewer
                   ? (prevData.config.activeDays ?? result.config.activeDays)
                   : (result.config.activeDays ?? prevData.config.activeDays),
+                customizeHoursByDay: localStrictlyNewer
+                  ? (prevData.config.customizeHoursByDay !== undefined ? prevData.config.customizeHoursByDay : result.config.customizeHoursByDay)
+                  : (result.config.customizeHoursByDay !== undefined ? result.config.customizeHoursByDay : prevData.config.customizeHoursByDay),
+                customHoursByDay: localStrictlyNewer
+                  ? (prevData.config.customHoursByDay ?? result.config.customHoursByDay)
+                  : (result.config.customHoursByDay ?? prevData.config.customHoursByDay),
+                openTime: localStrictlyNewer ? (prevData.config.openTime || result.config.openTime) : (result.config.openTime || prevData.config.openTime),
+                closeTime: localStrictlyNewer ? (prevData.config.closeTime || result.config.closeTime) : (result.config.closeTime || prevData.config.closeTime),
+                hasDoubleShift: localStrictlyNewer
+                  ? (prevData.config.hasDoubleShift !== undefined ? prevData.config.hasDoubleShift : result.config.hasDoubleShift)
+                  : (result.config.hasDoubleShift !== undefined ? result.config.hasDoubleShift : prevData.config.hasDoubleShift),
+                morningOpen: localStrictlyNewer ? (prevData.config.morningOpen || result.config.morningOpen) : (result.config.morningOpen || prevData.config.morningOpen),
+                morningClose: localStrictlyNewer ? (prevData.config.morningClose || result.config.morningClose) : (result.config.morningClose || prevData.config.morningClose),
+                lunchStart: localStrictlyNewer ? (prevData.config.lunchStart || result.config.lunchStart) : (result.config.lunchStart || prevData.config.lunchStart),
+                lunchEnd: localStrictlyNewer ? (prevData.config.lunchEnd || result.config.lunchEnd) : (result.config.lunchEnd || prevData.config.lunchEnd),
+                afternoonOpen: localStrictlyNewer ? (prevData.config.afternoonOpen || result.config.afternoonOpen) : (result.config.afternoonOpen || prevData.config.afternoonOpen),
+                afternoonClose: localStrictlyNewer ? (prevData.config.afternoonClose || result.config.afternoonClose) : (result.config.afternoonClose || prevData.config.afternoonClose),
+                appointmentIntervalMinutes: localStrictlyNewer
+                  ? (prevData.config.appointmentIntervalMinutes ?? result.config.appointmentIntervalMinutes)
+                  : (result.config.appointmentIntervalMinutes ?? prevData.config.appointmentIntervalMinutes),
                 services: mergedServices,
                 reviews: mergedReviews,
                 updatedAt: localStrictlyNewer
@@ -621,9 +645,16 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
       }
       return;
     }
-    if (!isSpecificTimeMode && !createdAppointment) {
+    if (!createdAppointment) {
       const currentEntry = availableDates.find((d) => d.formatted === selectedDate);
-      if (currentEntry && (!currentEntry.isWorkingDay || currentEntry.quota.isFull)) {
+      if (isSpecificTimeMode) {
+        if (currentEntry && !currentEntry.isWorkingDay) {
+          const nextValid = availableDates.find((d) => d.isWorkingDay);
+          if (nextValid && nextValid.formatted !== selectedDate) {
+            setSelectedDate(nextValid.formatted);
+          }
+        }
+      } else if (currentEntry && (!currentEntry.isWorkingDay || currentEntry.quota.isFull)) {
         const nextValid = availableDates.find((d) => d.isWorkingDay && !d.quota.isFull);
         if (nextValid && nextValid.formatted !== selectedDate) {
           setSelectedDate(nextValid.formatted);
@@ -644,88 +675,31 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
     return getDailyQuotaAvailability(config, businessData?.appointments, selectedDate);
   }, [selectedDate, config, businessData?.appointments]);
 
-  // Time slots generation based on salon appointmentIntervalMinutes and lunch break
+  // Time slots generation using shared overlap-aware capacity rules
   const availableTimeSlots = useMemo(() => {
     if (!isSpecificTimeMode || !selectedDate || !config) return [];
+    return generateAvailableTimeSlots({
+      config,
+      selectedDate,
+      serviceDurationMin: activeService?.durationMin || 60,
+      existingAppointments: businessData?.appointments || [],
+      lang: pageLang
+    });
+  }, [isSpecificTimeMode, selectedDate, config, businessData?.appointments, activeService, pageLang]);
 
-    const slots: { time: string; available: boolean }[] = [];
-    const capacityLimit = config.allowSimultaneousStaff === false ? 1 : config.simultaneousCapacity || 2;
-    const existing = businessData?.appointments || [];
-    const durationMin = activeService?.durationMin || 60;
-
-    // Interval determination: -1 means according to service duration, otherwise 15, 30, 45, 60, etc.
-    const intervalSetting = config.appointmentIntervalMinutes;
-    const stepMinutes = intervalSetting === -1
-      ? Math.max(durationMin, 15)
-      : (Number(intervalSetting) > 0 ? Number(intervalSetting) : 30);
-
-    const lunchStartMins = config.lunchStart
-      ? parseTimeToMinutes(config.lunchStart)
-      : (config.morningClose ? parseTimeToMinutes(config.morningClose) : 0);
-    const lunchEndMins = config.lunchEnd
-      ? parseTimeToMinutes(config.lunchEnd)
-      : (config.afternoonOpen ? parseTimeToMinutes(config.afternoonOpen) : 0);
-
-    const addRangeSlots = (startStr: string, endStr: string) => {
-      const startMins = parseTimeToMinutes(startStr);
-      const endMins = parseTimeToMinutes(endStr);
-
-      if (endMins <= startMins) return;
-
-      for (let current = startMins; current + Math.min(durationMin, 30) <= endMins; current += stepMinutes) {
-        if (current + durationMin > endMins && current > startMins) {
-          break;
-        }
-
-        // Exclude slots that overlap with lunch break pause if double shift is active
-        if (config.hasDoubleShift && lunchEndMins > lunchStartMins) {
-          if (current < lunchEndMins && (current + durationMin) > lunchStartMins) {
-            continue;
-          }
-        }
-
-        const h = Math.floor(current / 60);
-        const m = current % 60;
-        const timeLabel = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-
-        const booked = existing.filter((apt) => {
-          if (!apt || !(apt.time || '').trim()) return false;
-          if (!isDateMatching(apt.date, selectedDate)) return false;
-          if (!isAppointmentConsumingQuota(apt)) return false;
-
-          const aptStart = parseTimeToMinutes(apt.time);
-          const aptDuration = 60;
-
-          return current < aptStart + aptDuration && current + durationMin > aptStart;
-        }).length;
-
-        slots.push({
-          time: timeLabel,
-          available: booked < capacityLimit
-        });
-      }
-    };
-
-    if (config.hasDoubleShift && config.morningOpen && config.morningClose && config.afternoonOpen && config.afternoonClose) {
-      addRangeSlots(config.morningOpen, config.morningClose);
-      addRangeSlots(config.afternoonOpen, config.afternoonClose);
-    } else {
-      const open = config.openTime || '09:00';
-      const close = config.closeTime || '19:00';
-      addRangeSlots(open, close);
-    }
-
-    return slots;
-  }, [isSpecificTimeMode, selectedDate, config, businessData, activeService]);
-
-  // Set default time slot (only in specific-time mode)
+  // Keep selectedTime valid against live availability changes
   useEffect(() => {
-    if (!isSpecificTimeMode) return;
-    if (availableTimeSlots.length > 0 && !selectedTime) {
+    if (!isSpecificTimeMode || availableTimeSlots.length === 0) return;
+    if (!selectedTime) {
       const firstAvail = availableTimeSlots.find((s) => s.available);
       if (firstAvail) {
         setSelectedTime(firstAvail.time);
       }
+      return;
+    }
+    const currentSlot = availableTimeSlots.find((s) => s.time === selectedTime);
+    if (currentSlot && !currentSlot.available) {
+      setSelectedTime('');
     }
   }, [isSpecificTimeMode, availableTimeSlots, selectedTime]);
 
@@ -733,6 +707,8 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+
+    if (isSubmittingRef.current || isSubmitting) return;
 
     if (!activeService) {
       setFormError(bt.errSelectService);
@@ -742,7 +718,13 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
       setFormError(bt.errSelectDateTime);
       return;
     }
-    if (!isSpecificTimeMode && (!selectedDateQuota?.isWorkingDay || selectedDateQuota?.isFull)) {
+    if (isSpecificTimeMode) {
+      const matchingSlot = availableTimeSlots.find((s) => s.time === selectedTime);
+      if (!matchingSlot || !matchingSlot.available) {
+        setFormError(bt.errSlotFull);
+        return;
+      }
+    } else if (!selectedDateQuota?.isWorkingDay || selectedDateQuota?.isFull) {
       setFormError(bt.errNoDailySpots);
       return;
     }
@@ -751,7 +733,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
       return;
     }
 
-    if (isSubmitting) return;
+    isSubmittingRef.current = true;
     setIsSubmitting(true);
 
     const normalizedDigits = normalizePhoneForWhatsApp(whatsappPhone.trim(), config);
@@ -790,6 +772,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
       tutorName: tutorName.trim(),
       tutorPhone: formattedTutorPhone,
       serviceName: activeService.name,
+      serviceDurationMin: Number(activeService.durationMin) || 60,
       time: isSpecificTimeMode ? `${selectedTime} hs` : '',
       bookingMode: isSpecificTimeMode ? 'specific_time' : 'daily_quota',
       isArrivalOrder: !isSpecificTimeMode,
@@ -822,7 +805,41 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
         petData
       );
       if (!saveResult.success && !isPreviewMode) {
-        if (saveResult.code === 'DAILY_QUOTA_FULL' || saveResult.code === 'CLOSED_DAY') {
+        if (saveResult.code === 'SLOT_FULL') {
+          setFormError(bt.errSlotFull);
+          fetchBusinessProfileWithStatus(businessIdOrSlug)
+            .then((refreshed) => {
+              if (refreshed.profile?.appointments) {
+                setBusinessData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        appointments: mergeAppointments(prev.appointments || [], refreshed.profile!.appointments)
+                      }
+                    : prev
+                );
+              }
+            })
+            .catch(() => {});
+        } else if (saveResult.code === 'OUTSIDE_HOURS' || (isSpecificTimeMode && saveResult.code === 'CLOSED_DAY')) {
+          setFormError(bt.errOutsideHours);
+          fetchBusinessProfileWithStatus(businessIdOrSlug)
+            .then((refreshed) => {
+              if (refreshed.profile) {
+                setBusinessData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        config: refreshed.profile!.config,
+                        services: refreshed.profile!.services,
+                        appointments: mergeAppointments(prev.appointments || [], refreshed.profile!.appointments)
+                      }
+                    : prev
+                );
+              }
+            })
+            .catch(() => {});
+        } else if (saveResult.code === 'DAILY_QUOTA_FULL' || saveResult.code === 'CLOSED_DAY') {
           setFormError(bt.errNoDailySpots);
           // Refresh live appointments so spot badges reflect the latest occupancy immediately
           fetchBusinessProfileWithStatus(businessIdOrSlug)
@@ -864,6 +881,7 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
         setFormError(bt.errBookingFailed);
       }
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -1063,7 +1081,19 @@ export const PublicBookingPage: React.FC<PublicBookingPageProps> = ({
               {isSpecificTimeMode ? (
                 <span className="inline-flex items-center gap-1 bg-[#f5f2ff] text-[#2e004e] px-2.5 py-1 rounded-full text-[11px] font-bold">
                   <span className="material-symbols-outlined text-xs">schedule</span>
-                  <span>{config.workingDays || bt.defaultWorkingDays} ({config.morningOpen || config.openTime} - {config.afternoonClose || config.closeTime})</span>
+                  <span>
+                    {(() => {
+                      const resolved = selectedDate ? resolveScheduleForDate(config, selectedDate) : null;
+                      if (config.customizeHoursByDay) {
+                        if (resolved && resolved.isWorkingDay && resolved.dayLetter) {
+                          return `${getWeekdayFullName(resolved.dayLetter, pageLang)}: ${formatDayScheduleSummary(resolved)}`;
+                        }
+                        return config.workingDays || bt.defaultWorkingDays;
+                      }
+                      const summary = formatDayScheduleSummary(buildDayScheduleFromGeneral(config));
+                      return `${config.workingDays || bt.defaultWorkingDays} (${summary})`;
+                    })()}
+                  </span>
                 </span>
               ) : (
                 <>

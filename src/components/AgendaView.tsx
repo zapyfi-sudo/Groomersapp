@@ -20,7 +20,8 @@ import {
   getDailyQuotaAvailability,
   formatAppointmentTimeLabel,
   isArrivalOrderAppointment,
-  parseTimeToMinutes
+  parseTimeToMinutes,
+  getSlotBookingCapacity
 } from '../utils/scheduleUtils';
 import type { AppointmentSaveResult } from '../utils/api';
 import {
@@ -327,7 +328,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
   };
 
   // Capacity / daily quota display
-  const effectiveCapacity = salonConfig.allowSimultaneousStaff === false ? 1 : salonConfig.simultaneousCapacity || 1;
+  const effectiveCapacity = getSlotBookingCapacity(salonConfig);
   const isSpecificTimeMode = isSpecificTimeBookingEnabled(salonConfig);
   const todayQuota = useMemo(
     () => getDailyQuotaAvailability(salonConfig, dedupedAppointments, todayFormatted),

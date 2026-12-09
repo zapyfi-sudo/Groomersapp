@@ -59,7 +59,12 @@ import {
   getDailyQuotaLimitForDate,
   isSpecificTimeBookingEnabled,
   isAppointmentConsumingQuota,
-  isDateMatching
+  isDateMatching,
+  getSlotBookingCapacity,
+  getAppointmentDurationMinutes,
+  countOverlappingAppointmentsForSlot,
+  parseTimeToMinutes,
+  validateCustomAppointmentTime
 } from './scheduleUtils';
 
 const firebaseConfig = {
@@ -310,6 +315,7 @@ export interface PublicSlotSummary {
   statusLabel: string;
   groomer: string;
   serviceName: string;
+  serviceDurationMin?: number;
   bookingMode?: 'specific_time' | 'daily_quota';
   isArrivalOrder?: boolean;
 }
@@ -381,6 +387,7 @@ export function sanitizePublicAppointment(apt: Appointment, businessId: string):
     breed: '',
     tutorName: '',
     serviceName: apt.serviceName || '',
+    ...(Number(apt.serviceDurationMin) > 0 ? { serviceDurationMin: Number(apt.serviceDurationMin) } : {}),
     time: apt.time || '',
     date: apt.date || '',
     status: apt.status || 'pendiente',
@@ -405,6 +412,7 @@ export function toPublicSlotSummary(apt: Appointment, businessId: string): Publi
     statusLabel: apt.statusLabel || 'POR CONFIRMAR',
     groomer: apt.groomer || '',
     serviceName: apt.serviceName || '',
+    ...(Number(apt.serviceDurationMin) > 0 ? { serviceDurationMin: Number(apt.serviceDurationMin) } : {}),
     ...(apt.bookingMode ? { bookingMode: apt.bookingMode } : {}),
     ...(apt.isArrivalOrder !== undefined ? { isArrivalOrder: Boolean(apt.isArrivalOrder) } : {})
   };
@@ -414,6 +422,7 @@ export function sanitizePublicConfig(config: SalonConfig, businessId: string): S
   const safeServices = (config.services || []).filter((s) => s && s.id && s.active !== false);
   const safeMeds = (config.medicationProducts || []).filter((m) => m && m.id && m.active !== false);
   const safeReviews = normalizeAndMergeReviews(businessId, config.reviews).map(sanitizePublicReview);
+  const resolvedCap = getSlotBookingCapacity(config);
 
   return {
     id: businessId,
@@ -428,20 +437,23 @@ export function sanitizePublicConfig(config: SalonConfig, businessId: string): S
     googleMapsUrl: config.googleMapsUrl,
     googleMapsPlaceName: config.googleMapsPlaceName,
     coordinates: config.coordinates,
-    allowSimultaneousStaff: config.allowSimultaneousStaff,
-    maxSimultaneousAppointments: config.maxSimultaneousAppointments,
+    allowMultipleBookingsPerSlot: config.allowMultipleBookingsPerSlot === true,
+    maxBookingsPerSlot: config.maxBookingsPerSlot,
+    allowSimultaneousStaff: config.allowMultipleBookingsPerSlot === true,
+    maxSimultaneousAppointments: resolvedCap,
     workingDays: config.workingDays,
     openTime: config.openTime,
     closeTime: config.closeTime,
     currency: config.currency || 'USD',
     services: safeServices,
-    simultaneousCapacity: config.simultaneousCapacity || 2,
+    simultaneousCapacity: resolvedCap,
     staffMembers: Array.isArray(config.staffMembers)
       ? config.staffMembers.map((st) => ({
           id: st.id,
           name: st.name,
           role: st.role,
           specialty: st.specialty,
+          assignedServiceIds: Array.isArray(st.assignedServiceIds) ? st.assignedServiceIds : undefined,
           active: st.active,
           shiftAvailability: st.shiftAvailability
         }))
@@ -459,6 +471,8 @@ export function sanitizePublicConfig(config: SalonConfig, businessId: string): S
     bookingSlug: config.bookingSlug,
     reviewSlug: config.reviewSlug,
     activeDays: config.activeDays,
+    customizeHoursByDay: config.customizeHoursByDay === true,
+    customHoursByDay: config.customHoursByDay,
     useSpecificTimeBooking: config.useSpecificTimeBooking,
     dailyMaxAppointments: config.dailyMaxAppointments,
     dailyQuotaByDay: config.dailyQuotaByDay,
@@ -1070,11 +1084,21 @@ export async function saveBusinessToFirestoreWithResult(
         if (!cleanConfig.dailyQuotaByDay || Object.keys(cleanConfig.dailyQuotaByDay).length === 0) {
           await updateDoc(bizRef, { 'config.dailyQuotaByDay': {} }).catch(() => {});
         }
+        if (cleanConfig.customHoursByDay !== undefined) {
+          await updateDoc(bizRef, {
+            'config.customHoursByDay': cleanFirestoreData(cleanConfig.customHoursByDay)
+          }).catch(() => {});
+        }
       });
 
       const pubWritePromise = setDoc(pubRef, publicPayload, { merge: true }).then(async () => {
         if (!cleanConfig.dailyQuotaByDay || Object.keys(cleanConfig.dailyQuotaByDay).length === 0) {
           await updateDoc(pubRef, { 'config.dailyQuotaByDay': {} }).catch(() => {});
+        }
+        if (cleanConfig.customHoursByDay !== undefined) {
+          await updateDoc(pubRef, {
+            'config.customHoursByDay': cleanFirestoreData(cleanConfig.customHoursByDay)
+          }).catch(() => {});
         }
       });
 
@@ -1888,7 +1912,7 @@ export async function fetchAppointmentsAndPetsFromFirestore(
 
 export interface FirestoreAppointmentResult {
   success: boolean;
-  code?: 'DAILY_QUOTA_FULL' | 'CLOSED_DAY' | 'ERROR';
+  code?: 'DAILY_QUOTA_FULL' | 'SLOT_FULL' | 'CLOSED_DAY' | 'OUTSIDE_HOURS' | 'ERROR';
   limit?: number;
   occupied?: number;
   remaining?: number;
@@ -1931,8 +1955,9 @@ export async function addAppointmentToFirestoreWithResult(
       ? materializePetFromAppointment(appointmentPayload, undefined, petData)
       : null;
 
-    // Seed baseline active count on dateKey outside transaction in case dailyQuotas/{dateKey} was never created yet
+    // Seed baseline active appointments on dateKey outside transaction
     let seededActiveCount = 0;
+    const seededActiveAptsOnDate: Appointment[] = [];
     try {
       const subSnap = await getDocsFresh(collection(db, 'businesses', businessId, 'appointments'));
       const seen = new Set<string>();
@@ -1945,6 +1970,7 @@ export async function addAppointmentToFirestoreWithResult(
           if (!seen.has(aid)) {
             seen.add(aid);
             seededActiveCount++;
+            seededActiveAptsOnDate.push({ ...a, id: aid });
           }
         }
       });
@@ -2013,6 +2039,76 @@ export async function addAppointmentToFirestoreWithResult(
           }),
           { merge: true }
         );
+      } else if (!isDailyMode && consumesSpot && (!alreadyExisted || !prevConsumed) && (appointmentPayload.time || '').trim()) {
+        const capacityLimit = getSlotBookingCapacity(bizConfig);
+        const startMins = parseTimeToMinutes(appointmentPayload.time);
+        const durationMin = getAppointmentDurationMinutes(appointmentPayload, bizConfig);
+
+        const combinedMap = new Map<string, Partial<Appointment>>();
+        for (const a of seededActiveAptsOnDate) {
+          if (a?.id) combinedMap.set(a.id, a);
+        }
+        if (pubOccSnap.exists()) {
+          const slotsList = (pubOccSnap.data()?.slots as PublicSlotSummary[]) || [];
+          for (const s of slotsList) {
+            if (s?.id) combinedMap.set(s.id, s as unknown as Partial<Appointment>);
+          }
+        }
+        if (bizData && Array.isArray(bizData.appointments)) {
+          for (const a of bizData.appointments) {
+            if (a?.id) combinedMap.set(a.id, a);
+          }
+        }
+
+        if (bizConfig) {
+          const hoursCheck = validateCustomAppointmentTime({
+            config: bizConfig,
+            selectedDate: appointmentPayload.date || dateKey,
+            timeStr: appointmentPayload.time,
+            serviceDurationMin: durationMin,
+            existingAppointments: Array.from(combinedMap.values()) as Appointment[],
+            excludeAppointmentId: appointmentPayload.id
+          });
+          if (!hoursCheck.isValid) {
+            if (hoursCheck.isClosedDay) {
+              return {
+                aborted: true as const,
+                code: 'CLOSED_DAY' as const,
+                limit: 0,
+                occupied: 0,
+                remaining: 0
+              };
+            }
+            if (hoursCheck.isOutsideHours) {
+              return {
+                aborted: true as const,
+                code: 'OUTSIDE_HOURS' as const,
+                limit: 0,
+                occupied: 0,
+                remaining: 0
+              };
+            }
+          }
+        }
+
+        const { overlappingCount } = countOverlappingAppointmentsForSlot({
+          config: bizConfig,
+          targetDate: appointmentPayload.date || dateKey,
+          startMins,
+          durationMin,
+          existingAppointments: Array.from(combinedMap.values()),
+          excludeAppointmentId: appointmentPayload.id
+        });
+
+        if (overlappingCount >= capacityLimit) {
+          return {
+            aborted: true as const,
+            code: 'SLOT_FULL' as const,
+            limit: capacityLimit,
+            occupied: overlappingCount,
+            remaining: 0
+          };
+        }
       }
 
       tx.set(aptRef, cleanFirestoreData(appointmentPayload), { merge: true });
@@ -2349,16 +2445,24 @@ export async function updateAppointmentInFirestore(
       const mergedApt: Partial<Appointment> = { ...(prevApt || {}), ...fullPatch };
       const dateKey = toCalendarDateKey(mergedApt.date);
 
+      const prevDateKey = prevApt ? toCalendarDateKey(prevApt.date) : null;
+      const movedDate = Boolean(prevDateKey && dateKey && prevDateKey !== dateKey);
+
       let quotaSnap: DocumentSnapshot<DocumentData> | null = null;
       let pubOccSnap: DocumentSnapshot<DocumentData> | null = null;
+      let prevPubOccSnap: DocumentSnapshot<DocumentData> | null = null;
       const quotaRef = dateKey ? doc(db, 'businesses', businessId, 'dailyQuotas', dateKey) : null;
       const pubOccRef = dateKey ? doc(db, 'publicBusinesses', businessId, 'occupancy', dateKey) : null;
+      const prevPubOccRef = movedDate && prevDateKey ? doc(db, 'publicBusinesses', businessId, 'occupancy', prevDateKey) : null;
 
       if (quotaRef && (patch.status !== undefined || patch.statusLabel !== undefined)) {
         quotaSnap = await tx.get(quotaRef);
       }
       if (pubOccRef) {
         pubOccSnap = await tx.get(pubOccRef);
+      }
+      if (prevPubOccRef) {
+        prevPubOccSnap = await tx.get(prevPubOccRef);
       }
 
       if (dateKey && quotaRef && (patch.status !== undefined || patch.statusLabel !== undefined)) {
@@ -2369,6 +2473,22 @@ export async function updateAppointmentInFirestore(
           const nextCount = nowConsuming ? currentCount + 1 : Math.max(0, currentCount - 1);
           tx.set(quotaRef, cleanFirestoreData({ dateKey, count: nextCount, updatedAt: now }), { merge: true });
         }
+      }
+
+      if (movedDate && prevPubOccRef && prevPubOccSnap && prevPubOccSnap.exists() && prevDateKey) {
+        const prevSlots: PublicSlotSummary[] = (prevPubOccSnap.data()?.slots as PublicSlotSummary[]) || [];
+        const remainingPrevSlots = prevSlots.filter((s) => s?.id !== appointmentId);
+        const remainingPrevCount = remainingPrevSlots.filter((s) => isAppointmentConsumingQuota(s)).length;
+        tx.set(
+          prevPubOccRef,
+          cleanFirestoreData({
+            dateKey: prevDateKey,
+            count: remainingPrevCount,
+            slots: remainingPrevSlots,
+            updatedAt: now
+          }),
+          { merge: true }
+        );
       }
 
       if (dateKey && pubOccRef) {

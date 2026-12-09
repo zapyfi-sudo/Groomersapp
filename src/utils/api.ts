@@ -618,11 +618,26 @@ export async function syncBusinessWithStatus(
     cleanReviewSlug,
     configToSync.language || '',
     String(configToSync.useSpecificTimeBooking !== false),
+    String(configToSync.allowMultipleBookingsPerSlot === true),
+    String(configToSync.maxBookingsPerSlot ?? configToSync.simultaneousCapacity ?? ''),
+    JSON.stringify(configToSync.staffMembers || []),
     String(configToSync.dailyMaxAppointments ?? ''),
     JSON.stringify(configToSync.dailyQuotaByDay || {}),
     String(Boolean(configToSync.showGeneralHoursInDailyMode)),
     configToSync.generalOpenTime || '',
     configToSync.generalCloseTime || '',
+    configToSync.openTime || '',
+    configToSync.closeTime || '',
+    String(configToSync.hasDoubleShift !== false),
+    configToSync.morningOpen || '',
+    configToSync.morningClose || '',
+    configToSync.lunchStart || '',
+    configToSync.lunchEnd || '',
+    configToSync.afternoonOpen || '',
+    configToSync.afternoonClose || '',
+    String(configToSync.appointmentIntervalMinutes ?? ''),
+    String(Boolean(configToSync.customizeHoursByDay)),
+    JSON.stringify(configToSync.customHoursByDay || {}),
     (configToSync.activeDays || []).join(','),
     String((configToSync.services || []).length)
   ].join('|');
@@ -763,7 +778,7 @@ export async function syncBusinessToServer(
 
 export interface AppointmentSaveResult {
   success: boolean;
-  code?: 'DAILY_QUOTA_FULL' | 'CLOSED_DAY' | 'ERROR';
+  code?: 'DAILY_QUOTA_FULL' | 'SLOT_FULL' | 'CLOSED_DAY' | 'OUTSIDE_HOURS' | 'ERROR';
   error?: string;
   limit?: number;
   occupied?: number;
@@ -845,7 +860,13 @@ export async function createPublicAppointmentWithResult(
   const fsResult = await addAppointmentToFirestoreResultWithTimeout(canonicalBizId, appointmentToSave, petData, 4500)
     .catch(() => ({ success: false, code: 'ERROR' as const }));
 
-  if (!fsResult.success && (fsResult.code === 'DAILY_QUOTA_FULL' || fsResult.code === 'CLOSED_DAY')) {
+  if (
+    !fsResult.success &&
+    (fsResult.code === 'DAILY_QUOTA_FULL' ||
+      fsResult.code === 'SLOT_FULL' ||
+      fsResult.code === 'CLOSED_DAY' ||
+      fsResult.code === 'OUTSIDE_HOURS')
+  ) {
     if (serverOk) {
       fetch(getApiUrl(`/api/businesses/${encodeURIComponent(canonicalBizId)}/appointments/${encodeURIComponent(appointmentToSave.id)}`), {
         method: 'DELETE'
@@ -942,7 +963,13 @@ export async function createInternalAppointmentWithResult(
   const fsResult = await addAppointmentToFirestoreResultWithTimeout(canonicalBizId, appointmentToSave, petData, 4500)
     .catch(() => ({ success: false, code: 'ERROR' as const }));
 
-  if (!fsResult.success && (fsResult.code === 'DAILY_QUOTA_FULL' || fsResult.code === 'CLOSED_DAY')) {
+  if (
+    !fsResult.success &&
+    (fsResult.code === 'DAILY_QUOTA_FULL' ||
+      fsResult.code === 'SLOT_FULL' ||
+      fsResult.code === 'CLOSED_DAY' ||
+      fsResult.code === 'OUTSIDE_HOURS')
+  ) {
     if (serverOk) {
       fetch(getApiUrl(`/api/businesses/${encodeURIComponent(canonicalBizId)}/appointments/${encodeURIComponent(appointmentToSave.id)}`), {
         method: 'DELETE'

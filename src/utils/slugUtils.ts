@@ -168,7 +168,9 @@ export function encodePublicProfileToken(
       mClose: config.morningClose,
       aOpen: config.afternoonOpen,
       aClose: config.afternoonClose,
-      cap: config.simultaneousCapacity || 2,
+      cap: config.allowMultipleBookingsPerSlot === true
+        ? Math.max(2, Number(config.maxBookingsPerSlot) || Number(config.simultaneousCapacity) || 2)
+        : 1,
       srv: activeServices,
       meds: activeMeds,
       medFee: config.medicationFee || 0
@@ -230,7 +232,10 @@ export function decodePublicProfileToken(token: string): {
       afternoonOpen: p.aOpen || '14:00',
       afternoonClose: p.aClose || '19:00',
       hasDoubleShift: Boolean(p.mOpen && p.aOpen),
-      simultaneousCapacity: p.cap || 2,
+      allowMultipleBookingsPerSlot: typeof p.cap === 'number' && p.cap >= 2,
+      maxBookingsPerSlot: typeof p.cap === 'number' && p.cap >= 2 ? p.cap : 2,
+      allowSimultaneousStaff: typeof p.cap === 'number' && p.cap >= 2,
+      simultaneousCapacity: typeof p.cap === 'number' && p.cap >= 2 ? p.cap : 1,
       bookingSlug: p.slug || slugify(p.name),
       reviewSlug: p.rslug || undefined,
       services: (p.srv || []).map((s) => ({

@@ -8,12 +8,12 @@ import {
   MedicationProduct,
   StaffScheduleConfig,
   UserAccount,
-  SaleRecord
+  SaleRecord,
+  DayScheduleConfig
 } from '../types';
 import { HOTLINK_IMAGES } from '../mockData';
 import { ServiceManager } from './ServiceManager';
 import { MedicationManager } from './MedicationManager';
-import { StaffShiftScheduleManager } from './StaffShiftScheduleManager';
 import { VentasView } from './VentasView';
 import { COUNTRIES, CURRENCIES } from '../utils/countries';
 import { AppLanguage, LANGUAGE_OPTIONS } from '../utils/translations';
@@ -34,7 +34,16 @@ import { normalizePhoneForWhatsApp, openWhatsAppUrl } from '../utils/phoneUtils'
 import { formatPrice } from '../utils/priceUtils';
 import { getAppointmentTimestamp } from '../utils/petSorting';
 import { TimeSelectPicker } from './TimeSelectPicker';
-import { timeTo12H, timeTo24H, WeekdayLetter } from '../utils/scheduleUtils';
+import {
+  timeTo12H,
+  timeTo24H,
+  WeekdayLetter,
+  WEEKDAY_ORDER,
+  buildDayScheduleFromGeneral,
+  formatDayScheduleSummary,
+  getWeekdayFullName,
+  validateSpecificTimeScheduleConfig
+} from '../utils/scheduleUtils';
 import { normalizeAndMergeReviews, calculateReviewStats } from '../utils/syncHelpers';
 import { useTranslation } from '../utils/i18n/I18nContext';
 import { getDayLetters, formatTemplate } from '../utils/i18n/helpers';
@@ -120,10 +129,17 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     address?: string;
     name?: string;
     useSpecificTimeBooking?: boolean;
+    allowMultipleBookingsPerSlot?: boolean;
+    maxBookingsPerSlot?: number;
     dailyMaxAppointments?: number;
     showGeneralHoursInDailyMode?: boolean;
     generalOpenTime?: string;
     generalCloseTime?: string;
+    openTime?: string;
+    closeTime?: string;
+    hasDoubleShift?: boolean;
+    customizeHoursByDay?: boolean;
+    customHoursByDay?: string;
   } | null>(
     config
       ? {
@@ -134,10 +150,17 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
           address: config.address,
           name: config.name,
           useSpecificTimeBooking: config.useSpecificTimeBooking,
+          allowMultipleBookingsPerSlot: config.allowMultipleBookingsPerSlot,
+          maxBookingsPerSlot: config.maxBookingsPerSlot,
           dailyMaxAppointments: config.dailyMaxAppointments,
           showGeneralHoursInDailyMode: config.showGeneralHoursInDailyMode,
           generalOpenTime: config.generalOpenTime,
-          generalCloseTime: config.generalCloseTime
+          generalCloseTime: config.generalCloseTime,
+          openTime: config.openTime,
+          closeTime: config.closeTime,
+          hasDoubleShift: config.hasDoubleShift,
+          customizeHoursByDay: config.customizeHoursByDay,
+          customHoursByDay: JSON.stringify(config.customHoursByDay || {})
         }
       : null
   );
@@ -154,10 +177,28 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       prevSnap.address !== config.address ||
       prevSnap.name !== config.name ||
       prevSnap.useSpecificTimeBooking !== config.useSpecificTimeBooking ||
+      prevSnap.allowMultipleBookingsPerSlot !== config.allowMultipleBookingsPerSlot ||
+      prevSnap.maxBookingsPerSlot !== config.maxBookingsPerSlot ||
       prevSnap.dailyMaxAppointments !== config.dailyMaxAppointments ||
       prevSnap.showGeneralHoursInDailyMode !== config.showGeneralHoursInDailyMode ||
       prevSnap.generalOpenTime !== config.generalOpenTime ||
-      prevSnap.generalCloseTime !== config.generalCloseTime;
+      prevSnap.generalCloseTime !== config.generalCloseTime ||
+      prevSnap.openTime !== config.openTime ||
+      prevSnap.closeTime !== config.closeTime ||
+      prevSnap.hasDoubleShift !== config.hasDoubleShift ||
+      prevSnap.customizeHoursByDay !== config.customizeHoursByDay ||
+      prevSnap.customHoursByDay !== JSON.stringify(config.customHoursByDay || {});
+
+    const resolvedAllowMultiple = config.allowMultipleBookingsPerSlot === true;
+    const resolvedMaxSlots = Math.max(
+      2,
+      Math.min(100, Math.floor(Number(config.maxBookingsPerSlot ?? config.simultaneousCapacity ?? 2) || 2))
+    );
+    const resolvedOpen = config.openTime || config.morningOpen || '08:00';
+    const resolvedClose =
+      config.hasDoubleShift === false
+        ? (config.closeTime || config.afternoonClose || config.morningClose || '19:00')
+        : (config.closeTime || config.afternoonClose || '19:30');
 
     if (isAccountSwitch) {
       setBusinessName(config.name || '');
@@ -168,18 +209,27 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       setSelectedCurrency(config.currency || 'USD');
       setPhonePrefix(config.phonePrefix || '+54');
       setPhoneNumber(config.phone || '');
-      setActiveDays(config.activeDays || ['L', 'M', 'X', 'J', 'V', 'S']);
+      const nextDays = config.activeDays || ['L', 'M', 'X', 'J', 'V', 'S'];
+      setActiveDays(nextDays);
       setHasDoubleShift(config.hasDoubleShift ?? true);
+      setContinuousOpen(resolvedOpen);
+      setContinuousClose(resolvedClose);
       setMorningOpen(config.morningOpen || '08:00');
       setMorningClose(config.morningClose || '12:30');
       setLunchStart(config.lunchStart || config.morningClose || '12:30');
       setLunchEnd(config.lunchEnd || config.afternoonOpen || '13:30');
       setAfternoonOpen(config.afternoonOpen || '14:00');
       setAfternoonClose(config.afternoonClose || '19:30');
+      setCustomizeHoursByDay(config.customizeHoursByDay === true);
+      setCustomHoursByDay(config.customHoursByDay || {});
+      const firstActive = WEEKDAY_ORDER.find((d) => nextDays.includes(d)) || 'L';
+      setExpandedScheduleDay(firstActive);
       if (config.staffScheduleConfig !== undefined) setStaffScheduleConfig(config.staffScheduleConfig);
-      setAllowSimultaneousStaff(config.allowSimultaneousStaff ?? true);
-      setSimultaneousCapacity(config.simultaneousCapacity || 2);
+      setAllowMultipleBookingsPerSlot(resolvedAllowMultiple);
+      setMaxBookingsPerSlot(resolvedMaxSlots);
+      setMaxBookingsInput(String(resolvedMaxSlots));
       setStaffList(config.staffMembers || []);
+      setEditingStaffId(null);
       setServicesList(config.services || []);
       setHasMedicationProductsEnabled(config.hasMedicationProductsEnabled ?? true);
       setMedicationProducts(config.medicationProducts || []);
@@ -210,15 +260,25 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       if (config.phone !== undefined) setPhoneNumber(config.phone);
       if (config.activeDays !== undefined) setActiveDays(config.activeDays);
       if (config.hasDoubleShift !== undefined) setHasDoubleShift(config.hasDoubleShift);
+      if (config.openTime !== undefined) setContinuousOpen(config.openTime);
+      if (config.closeTime !== undefined) setContinuousClose(config.closeTime);
       if (config.morningOpen !== undefined) setMorningOpen(config.morningOpen);
       if (config.morningClose !== undefined) setMorningClose(config.morningClose);
       if (config.lunchStart !== undefined) setLunchStart(config.lunchStart);
       if (config.lunchEnd !== undefined) setLunchEnd(config.lunchEnd);
       if (config.afternoonOpen !== undefined) setAfternoonOpen(config.afternoonOpen);
       if (config.afternoonClose !== undefined) setAfternoonClose(config.afternoonClose);
+      if (config.customizeHoursByDay !== undefined) setCustomizeHoursByDay(config.customizeHoursByDay === true);
+      if (config.customHoursByDay !== undefined) setCustomHoursByDay(config.customHoursByDay || {});
       if (config.staffScheduleConfig !== undefined) setStaffScheduleConfig(config.staffScheduleConfig);
-      if (config.allowSimultaneousStaff !== undefined) setAllowSimultaneousStaff(config.allowSimultaneousStaff);
-      if (config.simultaneousCapacity !== undefined) setSimultaneousCapacity(config.simultaneousCapacity);
+      if (config.allowMultipleBookingsPerSlot !== undefined) {
+        setAllowMultipleBookingsPerSlot(config.allowMultipleBookingsPerSlot === true);
+      }
+      if (config.maxBookingsPerSlot !== undefined) {
+        const syncedMax = Math.max(2, Math.min(100, Math.floor(Number(config.maxBookingsPerSlot) || 2)));
+        setMaxBookingsPerSlot(syncedMax);
+        setMaxBookingsInput(String(syncedMax));
+      }
       if (config.staffMembers !== undefined) setStaffList(config.staffMembers);
       if (config.services !== undefined) setServicesList(config.services);
       if (config.hasMedicationProductsEnabled !== undefined) setHasMedicationProductsEnabled(config.hasMedicationProductsEnabled);
@@ -249,10 +309,17 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       address: config.address,
       name: config.name,
       useSpecificTimeBooking: config.useSpecificTimeBooking,
+      allowMultipleBookingsPerSlot: config.allowMultipleBookingsPerSlot,
+      maxBookingsPerSlot: config.maxBookingsPerSlot,
       dailyMaxAppointments: config.dailyMaxAppointments,
       showGeneralHoursInDailyMode: config.showGeneralHoursInDailyMode,
       generalOpenTime: config.generalOpenTime,
-      generalCloseTime: config.generalCloseTime
+      generalCloseTime: config.generalCloseTime,
+      openTime: config.openTime,
+      closeTime: config.closeTime,
+      hasDoubleShift: config.hasDoubleShift,
+      customizeHoursByDay: config.customizeHoursByDay,
+      customHoursByDay: JSON.stringify(config.customHoursByDay || {})
     };
   }, [config]);
 
@@ -275,15 +342,28 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
   const [generalOpenTime, setGeneralOpenTime] = useState<string>(config.generalOpenTime || '');
   const [generalCloseTime, setGeneralCloseTime] = useState<string>(config.generalCloseTime || '');
 
-  // Schedule & Double Shift & Interval
+  // Schedule & Double Shift & Interval & Per-day Customization
   const [activeDays, setActiveDays] = useState<string[]>(config.activeDays || ['L', 'M', 'X', 'J', 'V', 'S']);
   const [hasDoubleShift, setHasDoubleShift] = useState<boolean>(config.hasDoubleShift ?? true);
+  const [continuousOpen, setContinuousOpen] = useState<string>(config.openTime || config.morningOpen || '08:00');
+  const [continuousClose, setContinuousClose] = useState<string>(
+    config.hasDoubleShift === false
+      ? (config.closeTime || config.afternoonClose || config.morningClose || '19:00')
+      : (config.closeTime || config.afternoonClose || '19:30')
+  );
   const [morningOpen, setMorningOpen] = useState<string>(config.morningOpen || '08:00');
   const [morningClose, setMorningClose] = useState<string>(config.morningClose || '12:30');
   const [lunchStart, setLunchStart] = useState<string>(config.lunchStart || config.morningClose || '12:30');
   const [lunchEnd, setLunchEnd] = useState<string>(config.lunchEnd || config.afternoonOpen || '13:30');
   const [afternoonOpen, setAfternoonOpen] = useState<string>(config.afternoonOpen || '14:00');
   const [afternoonClose, setAfternoonClose] = useState<string>(config.afternoonClose || '19:30');
+  const [customizeHoursByDay, setCustomizeHoursByDay] = useState<boolean>(config.customizeHoursByDay === true);
+  const [customHoursByDay, setCustomHoursByDay] = useState<Partial<Record<WeekdayLetter, DayScheduleConfig>>>(
+    config.customHoursByDay || {}
+  );
+  const [expandedScheduleDay, setExpandedScheduleDay] = useState<WeekdayLetter | null>(
+    WEEKDAY_ORDER.find((d) => (config.activeDays || ['L', 'M', 'X', 'J', 'V', 'S']).includes(d)) || 'L'
+  );
   const [appointmentIntervalMinutes, setAppointmentIntervalMinutes] = useState<number>(
     config.appointmentIntervalMinutes !== undefined ? config.appointmentIntervalMinutes : 30
   );
@@ -337,17 +417,30 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     }
   );
 
-  // Staff & Simultaneous Capacity Configuration
-  const [allowSimultaneousStaff, setAllowSimultaneousStaff] = useState<boolean>(
-    config.allowSimultaneousStaff ?? true
+  // Hourly Slot Booking Capacity (defaults strictly to OFF => 1 booking per slot)
+  const [allowMultipleBookingsPerSlot, setAllowMultipleBookingsPerSlot] = useState<boolean>(
+    config.allowMultipleBookingsPerSlot === true
   );
-  const [simultaneousCapacity, setSimultaneousCapacity] = useState<number>(
-    config.simultaneousCapacity || 2
+  const [maxBookingsPerSlot, setMaxBookingsPerSlot] = useState<number>(() =>
+    Math.max(2, Math.min(100, Math.floor(Number(config.maxBookingsPerSlot ?? config.simultaneousCapacity ?? 2) || 2)))
   );
+  const [maxBookingsInput, setMaxBookingsInput] = useState<string>(() =>
+    String(Math.max(2, Math.min(100, Math.floor(Number(config.maxBookingsPerSlot ?? config.simultaneousCapacity ?? 2) || 2))))
+  );
+
+  // Team / Stylists State
   const [staffList, setStaffList] = useState<StaffMember[]>(config.staffMembers || []);
   const [newStaffName, setNewStaffName] = useState<string>('');
-  const [newStaffRole, setNewStaffRole] = useState<string>('Estilista de corte');
+  const [newStaffRole, setNewStaffRole] = useState<string>('');
   const [newStaffShift, setNewStaffShift] = useState<'todo_el_dia' | 'solo_manana' | 'solo_tarde'>('todo_el_dia');
+  const [newStaffServiceIds, setNewStaffServiceIds] = useState<string[]>([]);
+
+  // Inline Staff Editing State
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [editStaffName, setEditStaffName] = useState<string>('');
+  const [editStaffRole, setEditStaffRole] = useState<string>('');
+  const [editStaffShift, setEditStaffShift] = useState<'todo_el_dia' | 'solo_manana' | 'solo_tarde'>('todo_el_dia');
+  const [editStaffServiceIds, setEditStaffServiceIds] = useState<string[]>([]);
 
   // Services Configuration
   const [servicesList, setServicesList] = useState<SalonService[]>(config.services || []);
@@ -443,13 +536,9 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       language: selectedLanguage,
       services: servicesList,
       medicationProducts,
-      activeDays,
-      useSpecificTimeBooking,
-      dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
-      dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
-      showGeneralHoursInDailyMode,
-      generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
-      generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : ''
+      ...buildSchedulePatch(),
+      ...buildCapacityPatch(),
+      staffMembers: staffList
     })
       .then((res) => {
         if (!cancelled) {
@@ -499,13 +588,9 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         language: selectedLanguage,
         services: servicesList,
         medicationProducts,
-        activeDays,
-        useSpecificTimeBooking,
-        dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
-        dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
-        showGeneralHoursInDailyMode,
-        generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
-        generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
+        ...buildSchedulePatch(),
+        ...buildCapacityPatch(),
+        staffMembers: staffList,
         updatedAt: new Date().toISOString()
       };
 
@@ -548,16 +633,93 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     { label: dayLettersMap.D, key: 'D' }
   ];
 
-  const toggleDay = (key: string) => {
-    if (activeDays.includes(key)) {
-      setActiveDays(activeDays.filter((d) => d !== key));
+  const buildCurrentGeneralSchedule = (): DayScheduleConfig =>
+    buildDayScheduleFromGeneral({
+      openTime: hasDoubleShift ? morningOpen : continuousOpen,
+      closeTime: hasDoubleShift ? afternoonClose : continuousClose,
+      hasDoubleShift,
+      morningOpen,
+      morningClose,
+      lunchStart,
+      lunchEnd,
+      afternoonOpen,
+      afternoonClose
+    });
+
+  const handleToggleCustomizeHoursByDay = (enabled: boolean) => {
+    if (enabled) {
+      const base = buildCurrentGeneralSchedule();
+      const nextCustom: Partial<Record<WeekdayLetter, DayScheduleConfig>> = { ...customHoursByDay };
+      for (const dayKey of WEEKDAY_ORDER) {
+        if (activeDays.includes(dayKey) && !nextCustom[dayKey]) {
+          nextCustom[dayKey] = { ...base };
+        }
+      }
+      setCustomHoursByDay(nextCustom);
+      setCustomizeHoursByDay(true);
+      if (!expandedScheduleDay || !activeDays.includes(expandedScheduleDay)) {
+        const firstActive = WEEKDAY_ORDER.find((d) => activeDays.includes(d)) || null;
+        setExpandedScheduleDay(firstActive);
+      }
     } else {
-      setActiveDays([...activeDays, key]);
+      // Preserve customHoursByDay so toggling OFF and back ON keeps saved per-day rules
+      setCustomizeHoursByDay(false);
+    }
+  };
+
+  const updateCustomDaySchedule = (dayKey: WeekdayLetter, patch: Partial<DayScheduleConfig>) => {
+    const fallbackBase = buildCurrentGeneralSchedule();
+    setCustomHoursByDay((prev) => {
+      const existing = prev[dayKey] || fallbackBase;
+      const merged: DayScheduleConfig = { ...existing, ...patch };
+      if (merged.hasDoubleShift) {
+        merged.openTime = timeTo24H(merged.morningOpen || merged.openTime);
+        merged.closeTime = timeTo24H(merged.afternoonClose || merged.closeTime);
+      }
+      return {
+        ...prev,
+        [dayKey]: merged
+      };
+    });
+  };
+
+  const toggleDay = (key: string) => {
+    const dayKey = key as WeekdayLetter;
+    if (activeDays.includes(key)) {
+      const nextDays = activeDays.filter((d) => d !== key);
+      setActiveDays(nextDays);
+      if (expandedScheduleDay === dayKey) {
+        setExpandedScheduleDay(WEEKDAY_ORDER.find((d) => nextDays.includes(d)) || null);
+      }
+    } else {
+      const nextDays = [...activeDays, key];
+      setActiveDays(nextDays);
+      if (customizeHoursByDay && !customHoursByDay[dayKey]) {
+        const base = buildCurrentGeneralSchedule();
+        setCustomHoursByDay((prev) => ({ ...prev, [dayKey]: { ...base } }));
+      }
+      if (!expandedScheduleDay) {
+        setExpandedScheduleDay(dayKey);
+      }
     }
   };
 
   const handleSelectWeekdays = () => {
-    setActiveDays(['L', 'M', 'X', 'J', 'V']);
+    const weekdays: WeekdayLetter[] = ['L', 'M', 'X', 'J', 'V'];
+    setActiveDays(weekdays);
+    if (customizeHoursByDay) {
+      const base = buildCurrentGeneralSchedule();
+      setCustomHoursByDay((prev) => {
+        const next = { ...prev };
+        for (const d of weekdays) {
+          if (!next[d]) next[d] = { ...base };
+        }
+        return next;
+      });
+      if (!expandedScheduleDay || !weekdays.includes(expandedScheduleDay)) {
+        setExpandedScheduleDay('L');
+      }
+    }
   };
 
   // Logo file upload with compression, size validation, and immediate persistent save
@@ -597,13 +759,9 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
           address: address.trim(),
           services: servicesList,
           medicationProducts: medicationProducts,
-          activeDays,
-          useSpecificTimeBooking,
-          dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
-          dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
-          showGeneralHoursInDailyMode,
-          generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
-          generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
+          ...buildSchedulePatch(),
+          ...buildCapacityPatch(),
+          staffMembers: staffList,
           updatedAt: new Date().toISOString()
         };
 
@@ -744,13 +902,9 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         language: selectedLanguage,
         services: servicesList,
         medicationProducts: medicationProducts,
-        activeDays,
-        useSpecificTimeBooking,
-        dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
-        dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
-        showGeneralHoursInDailyMode,
-        generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
-        generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
+        ...buildSchedulePatch(),
+        ...buildCapacityPatch(),
+        staffMembers: staffList,
         updatedAt: new Date().toISOString()
       };
 
@@ -867,33 +1021,189 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
     openWhatsAppUrl(waUrl);
   };
 
+  const buildSchedulePatch = () => {
+    const normalizedOpen = timeTo24H(hasDoubleShift ? morningOpen : continuousOpen);
+    const normalizedClose = timeTo24H(hasDoubleShift ? afternoonClose : continuousClose);
+    const normalizedCustomDays: Partial<Record<WeekdayLetter, DayScheduleConfig>> = {};
+    for (const dayKey of WEEKDAY_ORDER) {
+      const entry = customHoursByDay[dayKey];
+      if (!entry) continue;
+      const isDouble = Boolean(entry.hasDoubleShift);
+      normalizedCustomDays[dayKey] = {
+        openTime: timeTo24H(isDouble ? (entry.morningOpen || entry.openTime) : entry.openTime),
+        closeTime: timeTo24H(isDouble ? (entry.afternoonClose || entry.closeTime) : entry.closeTime),
+        hasDoubleShift: isDouble,
+        morningOpen: timeTo24H(entry.morningOpen || entry.openTime),
+        morningClose: timeTo24H(entry.morningClose),
+        lunchStart: timeTo24H(entry.lunchStart || entry.morningClose),
+        lunchEnd: timeTo24H(entry.lunchEnd || entry.afternoonOpen),
+        afternoonOpen: timeTo24H(entry.afternoonOpen),
+        afternoonClose: timeTo24H(entry.afternoonClose || entry.closeTime)
+      };
+    }
+    return {
+      openTime: normalizedOpen,
+      closeTime: normalizedClose,
+      hasDoubleShift,
+      morningOpen: timeTo24H(morningOpen),
+      morningClose: timeTo24H(morningClose),
+      lunchStart: timeTo24H(lunchStart),
+      lunchEnd: timeTo24H(lunchEnd),
+      afternoonOpen: timeTo24H(afternoonOpen),
+      afternoonClose: timeTo24H(afternoonClose),
+      appointmentIntervalMinutes,
+      activeDays,
+      customizeHoursByDay,
+      customHoursByDay: normalizedCustomDays,
+      useSpecificTimeBooking,
+      dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
+      dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
+      showGeneralHoursInDailyMode,
+      generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
+      generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : ''
+    };
+  };
+
+  const buildCapacityPatch = () => {
+    const normalizedMax = Math.max(2, Math.min(100, Math.floor(Number(maxBookingsPerSlot) || 2)));
+    const effectiveCap = allowMultipleBookingsPerSlot ? normalizedMax : 1;
+    return {
+      allowMultipleBookingsPerSlot,
+      maxBookingsPerSlot: normalizedMax,
+      allowSimultaneousStaff: allowMultipleBookingsPerSlot,
+      maxSimultaneousAppointments: effectiveCap,
+      simultaneousCapacity: effectiveCap
+    };
+  };
+
+  const persistStaffSnapshot = (nextStaff: StaffMember[]) => {
+    const persistentBizId = activeAccount?.businessId || config.id || 'biz_main';
+    const safeSlug =
+      cleanSlugInput(customSlug) ||
+      extractSlugOnly(config.bookingSlug) ||
+      slugify(businessName || config.name || persistentBizId, persistentBizId);
+    const safeReviewSlug =
+      cleanSlugInput(reviewSlug) ||
+      extractSlugOnly(config.reviewSlug) ||
+      safeSlug;
+
+    const updatedConfig: SalonConfig = {
+      ...config,
+      id: persistentBizId,
+      bookingSlug: safeSlug,
+      reviewSlug: safeReviewSlug,
+      language: selectedLanguage,
+      name: businessName.trim() || config.name,
+      logoUrl: logoUrl || config.logoUrl || '',
+      country: selectedCountry,
+      city: selectedCity.trim(),
+      address: address.trim(),
+      services: servicesList,
+      medicationProducts,
+      ...buildSchedulePatch(),
+      ...buildCapacityPatch(),
+      staffMembers: nextStaff,
+      updatedAt: new Date().toISOString()
+    };
+
+    persistActiveConfig(updatedConfig);
+    onUpdateConfig(updatedConfig, { skipRemoteSync: true });
+    if (typeof window !== 'undefined') {
+      try {
+        const serialized = JSON.stringify({
+          businessId: persistentBizId,
+          config: updatedConfig,
+          services: updatedConfig.services || [],
+          appointments: appointments || []
+        });
+        localStorage.setItem(`agendacan_public_biz_${persistentBizId}`, serialized);
+        if (safeSlug) localStorage.setItem(`agendacan_public_biz_${safeSlug}`, serialized);
+      } catch {}
+    }
+    syncBusinessToServer(persistentBizId, updatedConfig, undefined, appointments).catch(() => {});
+  };
+
   const handleAddStaff = () => {
     if (!newStaffName.trim()) return;
+    const validIds = new Set(servicesList.map((s) => s.id));
+    const cleanedServiceIds = newStaffServiceIds.filter((id) => validIds.has(id));
     const newMember: StaffMember = {
       id: 'st-' + Date.now(),
       name: newStaffName.trim(),
-      role: newStaffRole,
+      role: newStaffRole.trim(),
       active: true,
-      shiftAvailability: newStaffShift
+      shiftAvailability: newStaffShift,
+      assignedServiceIds: cleanedServiceIds
     };
-    setStaffList((prev) => [...prev, newMember]);
+    const nextStaff = [...staffList, newMember];
+    setStaffList(nextStaff);
     setNewStaffName('');
+    setNewStaffRole('');
+    setNewStaffShift('todo_el_dia');
+    setNewStaffServiceIds([]);
+    persistStaffSnapshot(nextStaff);
+  };
+
+  const handleStartEditStaff = (member: StaffMember) => {
+    const validIds = new Set(servicesList.map((s) => s.id));
+    setEditingStaffId(member.id);
+    setEditStaffName(member.name || '');
+    setEditStaffRole(member.role || '');
+    setEditStaffShift(member.shiftAvailability || 'todo_el_dia');
+    setEditStaffServiceIds(
+      Array.isArray(member.assignedServiceIds)
+        ? member.assignedServiceIds.filter((id) => validIds.has(id))
+        : []
+    );
+  };
+
+  const handleCancelEditStaff = () => {
+    setEditingStaffId(null);
+    setEditStaffName('');
+    setEditStaffRole('');
+    setEditStaffShift('todo_el_dia');
+    setEditStaffServiceIds([]);
+  };
+
+  const handleSaveEditedStaff = () => {
+    if (!editingStaffId || !editStaffName.trim()) return;
+    const validIds = new Set(servicesList.map((s) => s.id));
+    const cleanedServiceIds = editStaffServiceIds.filter((id) => validIds.has(id));
+    const nextStaff = staffList.map((s) =>
+      s.id === editingStaffId
+        ? {
+            ...s,
+            name: editStaffName.trim(),
+            role: editStaffRole.trim(),
+            shiftAvailability: editStaffShift,
+            assignedServiceIds: cleanedServiceIds
+          }
+        : s
+    );
+    setStaffList(nextStaff);
+    handleCancelEditStaff();
+    persistStaffSnapshot(nextStaff);
   };
 
   const toggleStaffActive = (id: string) => {
-    setStaffList((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, active: !s.active } : s))
-    );
+    const nextStaff = staffList.map((s) => (s.id === id ? { ...s, active: !s.active } : s));
+    setStaffList(nextStaff);
+    persistStaffSnapshot(nextStaff);
   };
 
   const handleUpdateStaffShift = (id: string, shift: 'todo_el_dia' | 'solo_manana' | 'solo_tarde') => {
-    setStaffList((prev) =>
-      prev.map((s) => (s.id === id ? { ...s, shiftAvailability: shift } : s))
-    );
+    const nextStaff = staffList.map((s) => (s.id === id ? { ...s, shiftAvailability: shift } : s));
+    setStaffList(nextStaff);
+    persistStaffSnapshot(nextStaff);
   };
 
   const handleRemoveStaff = (id: string) => {
-    setStaffList((prev) => prev.filter((s) => s.id !== id));
+    if (editingStaffId === id) {
+      handleCancelEditStaff();
+    }
+    const nextStaff = staffList.filter((s) => s.id !== id);
+    setStaffList(nextStaff);
+    persistStaffSnapshot(nextStaff);
   };
 
   // Filtered Appointments for the Excel / History view sorted chronologically
@@ -1014,13 +1324,9 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
         language: selectedLanguage,
         services: servicesList,
         medicationProducts: medicationProducts,
-        activeDays,
-        useSpecificTimeBooking,
-        dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
-        dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
-        showGeneralHoursInDailyMode,
-        generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
-        generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
+        ...buildSchedulePatch(),
+        ...buildCapacityPatch(),
+        staffMembers: staffList,
         updatedAt: new Date().toISOString()
       };
 
@@ -1113,13 +1419,9 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       currency: selectedCurrency,
       services: updatedServices,
       medicationProducts: medicationProducts,
-      activeDays,
-      useSpecificTimeBooking,
-      dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
-      dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
-      showGeneralHoursInDailyMode,
-      generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
-      generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
+      ...buildSchedulePatch(),
+      ...buildCapacityPatch(),
+      staffMembers: staffList,
       updatedAt: new Date().toISOString()
     };
 
@@ -1187,6 +1489,22 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       return;
     }
 
+    if (useSpecificTimeBooking) {
+      const scheduleValidation = validateSpecificTimeScheduleConfig({
+        activeDays,
+        customizeHoursByDay,
+        generalSchedule: buildCurrentGeneralSchedule(),
+        customHoursByDay,
+        lang: selectedLanguage
+      });
+      if (!scheduleValidation.valid) {
+        setSavedToast(scheduleValidation.error || st.errScheduleOpenBeforeClose);
+        setIsSaving(false);
+        setTimeout(() => setSavedToast(null), 4500);
+        return;
+      }
+    }
+
     // Preserve existing bookingSlug & reviewSlug cleanly
     const safeSlug =
       cleanSlugInput(customSlug) ||
@@ -1219,6 +1537,18 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       active: med.active !== false
     }));
 
+    const normalizedMaxBookings = Math.max(2, Math.min(100, Math.floor(Number(maxBookingsPerSlot) || 2)));
+    const effectiveSlotCap = allowMultipleBookingsPerSlot ? normalizedMaxBookings : 1;
+    const validServiceIdSet = new Set(normalizedServices.map((s) => s.id));
+    const normalizedStaffList: StaffMember[] = staffList.map((member) => ({
+      ...member,
+      name: member.name.trim(),
+      role: (member.role || '').trim(),
+      assignedServiceIds: Array.isArray(member.assignedServiceIds)
+        ? member.assignedServiceIds.filter((sid) => validServiceIdSet.has(sid))
+        : undefined
+    }));
+
     const nowIso = new Date().toISOString();
     const updatedConfig: SalonConfig = {
       ...config,
@@ -1233,34 +1563,25 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
       phonePrefix,
       phone: phoneNumber.trim(),
       address: address.trim(),
-      allowSimultaneousStaff,
-      maxSimultaneousAppointments: simultaneousCapacity,
+      allowMultipleBookingsPerSlot,
+      maxBookingsPerSlot: normalizedMaxBookings,
+      allowSimultaneousStaff: allowMultipleBookingsPerSlot,
+      maxSimultaneousAppointments: effectiveSlotCap,
       currency: selectedCurrency,
-      simultaneousCapacity,
-      staffMembers: staffList,
+      simultaneousCapacity: effectiveSlotCap,
+      staffMembers: normalizedStaffList,
       staffScheduleConfig: {
-        allDay: { start: timeTo24H(morningOpen), end: hasDoubleShift ? timeTo24H(afternoonClose) : timeTo24H(morningClose) },
+        allDay: {
+          start: timeTo24H(hasDoubleShift ? morningOpen : continuousOpen),
+          end: timeTo24H(hasDoubleShift ? afternoonClose : continuousClose)
+        },
         morning: { start: timeTo24H(morningOpen), end: timeTo24H(morningClose) },
         afternoon: { start: timeTo24H(afternoonOpen), end: timeTo24H(afternoonClose) }
       },
       services: normalizedServices,
       hasMedicationProductsEnabled,
       medicationProducts: normalizedMedications,
-      hasDoubleShift,
-      morningOpen: timeTo24H(morningOpen),
-      morningClose: timeTo24H(morningClose),
-      lunchStart: timeTo24H(lunchStart),
-      lunchEnd: timeTo24H(lunchEnd),
-      afternoonOpen: timeTo24H(afternoonOpen),
-      afternoonClose: timeTo24H(afternoonClose),
-      appointmentIntervalMinutes,
-      activeDays,
-      useSpecificTimeBooking,
-      dailyMaxAppointments: Math.max(1, Number(dailyMaxAppointments) || 10),
-      dailyQuotaByDay: showCustomDailyByDay ? dailyQuotaByDay : {},
-      showGeneralHoursInDailyMode,
-      generalOpenTime: generalOpenTime.trim() ? timeTo24H(generalOpenTime) : '',
-      generalCloseTime: generalCloseTime.trim() ? timeTo24H(generalCloseTime) : '',
+      ...buildSchedulePatch(),
       reviews: normalizeAndMergeReviews(persistentBizId, config.reviews),
       updatedAt: nowIso
     };
@@ -2067,122 +2388,361 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                     </div>
 
                     {useSpecificTimeBooking ? (
-                      /* Specific Time-Slot Shifts Pickers */
+                      /* Specific Time-Slot Schedule Configuration */
                       <div className="space-y-4 pt-1">
-                        {/* Morning shift */}
-                        <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/30">
-                          <div className="flex items-center justify-between text-xs font-bold">
-                            <span className="flex items-center gap-1.5 text-[#7a5900]">
-                              <span>☀️</span> {st.morningShift}
+                        {/* Toggle: Personalizar horarios por día de la semana */}
+                        <div className="p-3.5 rounded-2xl bg-[#fcf8ff] border border-[#cfc2d2]/40 flex items-start justify-between gap-3">
+                          <div className="space-y-0.5 min-w-0">
+                            <span className="text-xs font-extrabold text-[#1a1a26] block">
+                              {st.customizeHoursByDayLabel}
                             </span>
-                            <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2.5 py-0.5 rounded-lg border border-[#cfc2d2]/40">
-                              {timeTo12H(morningOpen)} - {timeTo12H(morningClose)}
-                            </span>
+                            <p className="text-[11px] text-[#7e7482] leading-relaxed">
+                              {st.customizeHoursByDayDesc}
+                            </p>
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                              <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
-                              <TimeSelectPicker
-                                value={morningOpen}
-                                onChange={(_, v24) => setMorningOpen(v24)}
-                              />
-                            </div>
-                            <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                              <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
-                              <TimeSelectPicker
-                                value={morningClose}
-                                onChange={(_, v24) => setMorningClose(v24)}
-                              />
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Lunch break switch */}
-                        <div className="flex items-center justify-between py-1 px-1">
-                          <div>
-                            <span className="text-xs font-bold text-[#1a1a26] flex items-center gap-1.5">
-                              <span>🍔</span> {st.doubleShiftLabel}
-                            </span>
-                          </div>
-                          <label className="relative inline-flex items-center cursor-pointer">
+                          <label className="relative inline-flex items-center cursor-pointer shrink-0 mt-0.5">
                             <input
                               type="checkbox"
-                              checked={hasDoubleShift}
-                              onChange={(e) => setHasDoubleShift(e.target.checked)}
+                              checked={customizeHoursByDay}
+                              onChange={(e) => handleToggleCustomizeHoursByDay(e.target.checked)}
                               className="sr-only peer"
                             />
                             <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
                           </label>
                         </div>
 
-                        {/* Lunch pause */}
-                        {hasDoubleShift && (
-                          <div className="bg-[#fff9ed] rounded-2xl p-4 space-y-3 border border-[#f9b900]/30 animate-in fade-in duration-200">
-                            <div className="flex items-center justify-between text-xs font-bold">
-                              <span className="flex items-center gap-1.5 text-[#b27b00]">
-                                <span>🍔</span> {st.lunchBreak}
-                              </span>
-                              <span className="text-[11px] font-extrabold text-[#7a5900] bg-white px-2.5 py-0.5 rounded-lg border border-[#f9b900]/40">
-                                {timeTo12H(lunchStart)} - {timeTo12H(lunchEnd)}
-                              </span>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                                <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
-                                <TimeSelectPicker
-                                  value={lunchStart}
-                                  onChange={(_, v24) => setLunchStart(v24)}
-                                />
+                        {!customizeHoursByDay ? (
+                          /* General schedule mode (either continuous OR double shift) */
+                          <div className="space-y-4">
+                            {!hasDoubleShift ? (
+                              /* Continuous schedule block */
+                              <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/30">
+                                <div className="flex items-center justify-between text-xs font-bold">
+                                  <span className="flex items-center gap-1.5 text-[#2e004e]">
+                                    <span className="material-symbols-outlined text-base text-[#4b0878]">schedule</span>
+                                    <span>{st.generalScheduleTitle}</span>
+                                  </span>
+                                  <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2.5 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                                    {timeTo12H(continuousOpen)} - {timeTo12H(continuousClose)}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                    <span className="text-[11px] font-bold text-[#7e7482] block">{st.morningOpenTimeLabel}:</span>
+                                    <TimeSelectPicker
+                                      value={continuousOpen}
+                                      onChange={(_, v24) => setContinuousOpen(v24)}
+                                    />
+                                  </div>
+                                  <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                    <span className="text-[11px] font-bold text-[#7e7482] block">{st.closeTimeLabelFull}:</span>
+                                    <TimeSelectPicker
+                                      value={continuousClose}
+                                      onChange={(_, v24) => setContinuousClose(v24)}
+                                    />
+                                  </div>
+                                </div>
                               </div>
-                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                                <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
-                                <TimeSelectPicker
-                                  value={lunchEnd}
-                                  onChange={(_, v24) => setLunchEnd(v24)}
-                                />
+                            ) : (
+                              /* Morning shift (double-shift active) */
+                              <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/30">
+                                <div className="flex items-center justify-between text-xs font-bold">
+                                  <span className="flex items-center gap-1.5 text-[#7a5900]">
+                                    <span>☀️</span> {st.morningShift}
+                                  </span>
+                                  <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2.5 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                                    {timeTo12H(morningOpen)} - {timeTo12H(morningClose)}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                    <span className="text-[11px] font-bold text-[#7e7482] block">{st.morningOpenTimeLabel}:</span>
+                                    <TimeSelectPicker
+                                      value={morningOpen}
+                                      onChange={(_, v24) => setMorningOpen(v24)}
+                                    />
+                                  </div>
+                                  <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                    <span className="text-[11px] font-bold text-[#7e7482] block">{st.morningShiftCloseLabel}:</span>
+                                    <TimeSelectPicker
+                                      value={morningClose}
+                                      onChange={(_, v24) => setMorningClose(v24)}
+                                    />
+                                  </div>
+                                </div>
                               </div>
-                            </div>
-                          </div>
-                        )}
+                            )}
 
-                        {/* Afternoon shift */}
-                        {hasDoubleShift && (
-                          <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/30 animate-in fade-in duration-200">
-                            <div className="flex items-center justify-between text-xs font-bold">
-                              <span className="flex items-center gap-1.5 text-[#4b0878]">
-                                <span>🌙</span> {st.afternoonShift}
-                              </span>
-                              <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2.5 py-0.5 rounded-lg border border-[#cfc2d2]/40">
-                                {timeTo12H(afternoonOpen)} - {timeTo12H(afternoonClose)}
-                              </span>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                                <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
-                                <TimeSelectPicker
-                                  value={afternoonOpen}
-                                  onChange={(_, v24) => setAfternoonOpen(v24)}
-                                />
+                            {/* Double shift toggle */}
+                            <div className="flex items-center justify-between py-1 px-1">
+                              <div>
+                                <span className="text-xs font-bold text-[#1a1a26] flex items-center gap-1.5">
+                                  <span>🍔</span> {st.doubleShiftSimpleLabel}
+                                </span>
                               </div>
-                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
-                                <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
-                                <TimeSelectPicker
-                                  value={afternoonClose}
-                                  onChange={(_, v24) => setAfternoonClose(v24)}
+                              <label className="relative inline-flex items-center cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={hasDoubleShift}
+                                  onChange={(e) => setHasDoubleShift(e.target.checked)}
+                                  className="sr-only peer"
                                 />
-                              </div>
+                                <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
+                              </label>
                             </div>
+
+                            {/* Lunch pause */}
+                            {hasDoubleShift && (
+                              <div className="bg-[#fff9ed] rounded-2xl p-4 space-y-3 border border-[#f9b900]/30 animate-in fade-in duration-200">
+                                <div className="flex items-center justify-between text-xs font-bold">
+                                  <span className="flex items-center gap-1.5 text-[#b27b00]">
+                                    <span>🍔</span> {st.lunchBreak}
+                                  </span>
+                                  <span className="text-[11px] font-extrabold text-[#7a5900] bg-white px-2.5 py-0.5 rounded-lg border border-[#f9b900]/40">
+                                    {timeTo12H(lunchStart)} - {timeTo12H(lunchEnd)}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                    <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
+                                    <TimeSelectPicker
+                                      value={lunchStart}
+                                      onChange={(_, v24) => setLunchStart(v24)}
+                                    />
+                                  </div>
+                                  <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                    <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
+                                    <TimeSelectPicker
+                                      value={lunchEnd}
+                                      onChange={(_, v24) => setLunchEnd(v24)}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Afternoon shift */}
+                            {hasDoubleShift && (
+                              <div className="bg-[#f5f2ff] rounded-2xl p-4 space-y-3 border border-[#cfc2d2]/30 animate-in fade-in duration-200">
+                                <div className="flex items-center justify-between text-xs font-bold">
+                                  <span className="flex items-center gap-1.5 text-[#4b0878]">
+                                    <span>🌙</span> {st.afternoonShift}
+                                  </span>
+                                  <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2.5 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                                    {timeTo12H(afternoonOpen)} - {timeTo12H(afternoonClose)}
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                  <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                    <span className="text-[11px] font-bold text-[#7e7482] block">{st.afternoonReopenLabel}:</span>
+                                    <TimeSelectPicker
+                                      value={afternoonOpen}
+                                      onChange={(_, v24) => setAfternoonOpen(v24)}
+                                    />
+                                  </div>
+                                  <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                    <span className="text-[11px] font-bold text-[#7e7482] block">{st.closeTimeLabelFull}:</span>
+                                    <TimeSelectPicker
+                                      value={afternoonClose}
+                                      onChange={(_, v24) => setAfternoonClose(v24)}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          /* Per-day customized collapsible cards (active days only) */
+                          <div className="space-y-2.5 animate-in fade-in duration-200">
+                            {WEEKDAY_ORDER.filter((d) => activeDays.includes(d)).length === 0 ? (
+                              <div className="p-4 rounded-2xl bg-[#fff9ed] border border-[#f9b900]/40 text-xs font-semibold text-[#7a5900] text-center">
+                                {st.noWorkingDaysSelectedNotice}
+                              </div>
+                            ) : (
+                              WEEKDAY_ORDER.filter((d) => activeDays.includes(d)).map((dayKey) => {
+                                const daySched = customHoursByDay[dayKey] || buildCurrentGeneralSchedule();
+                                const isExpanded = expandedScheduleDay === dayKey;
+                                const daySummary = formatDayScheduleSummary(daySched);
+                                const dayFullName = getWeekdayFullName(dayKey, lang);
+                                const dayDoubleShift = Boolean(daySched.hasDoubleShift);
+
+                                return (
+                                  <div
+                                    key={dayKey}
+                                    className="rounded-2xl border border-[#cfc2d2]/50 bg-[#fcf8ff] overflow-hidden transition-all"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedScheduleDay(isExpanded ? null : dayKey)}
+                                      className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-[#f5f2ff] transition-colors cursor-pointer"
+                                    >
+                                      <span className="text-xs font-black text-[#1a1a26]">
+                                        {dayFullName}
+                                      </span>
+                                      <div className="flex items-center gap-2 shrink-0">
+                                        <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2.5 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                                          {daySummary}
+                                        </span>
+                                        <span className="material-symbols-outlined text-lg text-[#4b0878]">
+                                          {isExpanded ? 'expand_less' : 'expand_more'}
+                                        </span>
+                                      </div>
+                                    </button>
+
+                                    {isExpanded && (
+                                      <div className="p-3.5 pt-2 border-t border-[#efecfd] bg-white space-y-3 animate-in fade-in duration-150">
+                                        {!dayDoubleShift ? (
+                                          <div className="bg-[#f5f2ff] rounded-xl p-3 space-y-2.5 border border-[#cfc2d2]/30">
+                                            <div className="flex items-center justify-between text-xs font-bold">
+                                              <span className="flex items-center gap-1.5 text-[#2e004e]">
+                                                <span className="material-symbols-outlined text-base text-[#4b0878]">schedule</span>
+                                                <span>{st.generalScheduleTitle}</span>
+                                              </span>
+                                              <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                                                {timeTo12H(daySched.openTime)} - {timeTo12H(daySched.closeTime)}
+                                              </span>
+                                            </div>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                                <span className="text-[11px] font-bold text-[#7e7482] block">{st.morningOpenTimeLabel}:</span>
+                                                <TimeSelectPicker
+                                                  value={daySched.openTime || daySched.morningOpen || '08:00'}
+                                                  onChange={(_, v24) => updateCustomDaySchedule(dayKey, { openTime: v24 })}
+                                                />
+                                              </div>
+                                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                                <span className="text-[11px] font-bold text-[#7e7482] block">{st.closeTimeLabelFull}:</span>
+                                                <TimeSelectPicker
+                                                  value={daySched.closeTime || daySched.afternoonClose || daySched.morningClose || '19:00'}
+                                                  onChange={(_, v24) => updateCustomDaySchedule(dayKey, { closeTime: v24 })}
+                                                />
+                                              </div>
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <div className="bg-[#f5f2ff] rounded-xl p-3 space-y-2.5 border border-[#cfc2d2]/30">
+                                            <div className="flex items-center justify-between text-xs font-bold">
+                                              <span className="flex items-center gap-1.5 text-[#7a5900]">
+                                                <span>☀️</span> {st.morningShift}
+                                              </span>
+                                              <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                                                {timeTo12H(daySched.morningOpen)} - {timeTo12H(daySched.morningClose)}
+                                              </span>
+                                            </div>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                                <span className="text-[11px] font-bold text-[#7e7482] block">{st.morningOpenTimeLabel}:</span>
+                                                <TimeSelectPicker
+                                                  value={daySched.morningOpen}
+                                                  onChange={(_, v24) => updateCustomDaySchedule(dayKey, { morningOpen: v24 })}
+                                                />
+                                              </div>
+                                              <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                                <span className="text-[11px] font-bold text-[#7e7482] block">{st.morningShiftCloseLabel}:</span>
+                                                <TimeSelectPicker
+                                                  value={daySched.morningClose}
+                                                  onChange={(_, v24) => updateCustomDaySchedule(dayKey, { morningClose: v24 })}
+                                                />
+                                              </div>
+                                            </div>
+                                          </div>
+                                        )}
+
+                                        {/* Independent double-shift switch for this day */}
+                                        <div className="flex items-center justify-between py-0.5 px-1">
+                                          <span className="text-xs font-bold text-[#1a1a26] flex items-center gap-1.5">
+                                            <span>🍔</span> {st.doubleShiftSimpleLabel}
+                                          </span>
+                                          <label className="relative inline-flex items-center cursor-pointer">
+                                            <input
+                                              type="checkbox"
+                                              checked={dayDoubleShift}
+                                              onChange={(e) => updateCustomDaySchedule(dayKey, { hasDoubleShift: e.target.checked })}
+                                              className="sr-only peer"
+                                            />
+                                            <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
+                                          </label>
+                                        </div>
+
+                                        {dayDoubleShift && (
+                                          <>
+                                            <div className="bg-[#fff9ed] rounded-xl p-3 space-y-2.5 border border-[#f9b900]/30">
+                                              <div className="flex items-center justify-between text-xs font-bold">
+                                                <span className="flex items-center gap-1.5 text-[#b27b00]">
+                                                  <span>🍔</span> {st.lunchBreak}
+                                                </span>
+                                                <span className="text-[11px] font-extrabold text-[#7a5900] bg-white px-2 py-0.5 rounded-lg border border-[#f9b900]/40">
+                                                  {timeTo12H(daySched.lunchStart || daySched.morningClose)} - {timeTo12H(daySched.lunchEnd || daySched.afternoonOpen)}
+                                                </span>
+                                              </div>
+                                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                                <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                                  <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.startLabel}:</span>
+                                                  <TimeSelectPicker
+                                                    value={daySched.lunchStart || daySched.morningClose || '12:30'}
+                                                    onChange={(_, v24) => updateCustomDaySchedule(dayKey, { lunchStart: v24 })}
+                                                  />
+                                                </div>
+                                                <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                                  <span className="text-[11px] font-bold text-[#7e7482] block">{t.managers.endLabel}:</span>
+                                                  <TimeSelectPicker
+                                                    value={daySched.lunchEnd || daySched.afternoonOpen || '13:30'}
+                                                    onChange={(_, v24) => updateCustomDaySchedule(dayKey, { lunchEnd: v24 })}
+                                                  />
+                                                </div>
+                                              </div>
+                                            </div>
+
+                                            <div className="bg-[#f5f2ff] rounded-xl p-3 space-y-2.5 border border-[#cfc2d2]/30">
+                                              <div className="flex items-center justify-between text-xs font-bold">
+                                                <span className="flex items-center gap-1.5 text-[#4b0878]">
+                                                  <span>🌙</span> {st.afternoonShift}
+                                                </span>
+                                                <span className="text-[11px] font-extrabold text-[#2e004e] bg-white px-2 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                                                  {timeTo12H(daySched.afternoonOpen)} - {timeTo12H(daySched.afternoonClose)}
+                                                </span>
+                                              </div>
+                                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                                <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                                  <span className="text-[11px] font-bold text-[#7e7482] block">{st.afternoonReopenLabel}:</span>
+                                                  <TimeSelectPicker
+                                                    value={daySched.afternoonOpen}
+                                                    onChange={(_, v24) => updateCustomDaySchedule(dayKey, { afternoonOpen: v24 })}
+                                                  />
+                                                </div>
+                                                <div className="bg-white rounded-xl p-2.5 border border-[#cfc2d2]/30 space-y-1">
+                                                  <span className="text-[11px] font-bold text-[#7e7482] block">{st.closeTimeLabelFull}:</span>
+                                                  <TimeSelectPicker
+                                                    value={daySched.afternoonClose}
+                                                    onChange={(_, v24) => updateCustomDaySchedule(dayKey, { afternoonClose: v24 })}
+                                                  />
+                                                </div>
+                                              </div>
+                                            </div>
+                                          </>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })
+                            )}
                           </div>
                         )}
 
                         {/* Appointment interval */}
                         <div className="pt-3 border-t border-[#efecfd] space-y-2">
-                          <div className="flex items-center justify-between">
-                            <label className="text-xs font-black text-[#1a1a26] flex items-center gap-1.5">
-                              <span className="material-symbols-outlined text-base text-[#4b0878]">schedule</span>
-                              <span>{st.slotIntervalLabel}</span>
-                            </label>
-                            <span className="text-[11px] font-black text-[#2e004e] bg-[#f5f2ff] px-2 py-0.5 rounded-lg border border-[#cfc2d2]/40">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <label className="text-xs font-black text-[#1a1a26] flex items-center gap-1.5">
+                                <span className="material-symbols-outlined text-base text-[#4b0878]">schedule</span>
+                                <span>{st.slotIntervalLabel}</span>
+                              </label>
+                              <p className="text-[11px] text-[#7e7482] mt-0.5 leading-relaxed">
+                                {st.slotIntervalDesc}
+                              </p>
+                            </div>
+                            <span className="text-[11px] font-black text-[#2e004e] bg-[#f5f2ff] px-2 py-0.5 rounded-lg border border-[#cfc2d2]/40 shrink-0">
                               {appointmentIntervalMinutes === -1
                                 ? st.intervalByService
                                 : `${appointmentIntervalMinutes} min`}
@@ -2381,114 +2941,271 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                   </div>
                 </div>
 
-                {/* Right Column: Capacity, Staff, Shifts */}
+                {/* Right Column: Hourly Booking Capacity (only in specific-time mode) & Stylists Team */}
                 <div className="lg:col-span-5 space-y-5">
+                  {/* Capacidad de reservas por horario (visible y activa solo con horario específico) */}
+                  {useSpecificTimeBooking && (
+                    <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-[#cfc2d2]/40 space-y-4">
+                      <div className="flex items-center justify-between pb-2 border-b border-[#efecfd] gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-[#f5f2ff] flex items-center justify-center text-[#4b0878] shrink-0">
+                            <span className="material-symbols-outlined text-xl">event_seat</span>
+                          </div>
+                          <div className="min-w-0">
+                            <h2 className="text-base font-extrabold text-[#1a1a26] leading-tight">
+                              {st.slotCapacityTitle}
+                            </h2>
+                            <p className="text-xs text-[#7e7482] leading-tight">
+                              {st.allowMultiplePerSlotDesc}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded-full bg-[#f2daff] text-[#2e004e] font-black text-xs shrink-0">
+                          {allowMultipleBookingsPerSlot ? maxBookingsPerSlot : 1}
+                        </span>
+                      </div>
+
+                      {/* Switch: Permitir múltiples reservas en el mismo horario */}
+                      <div className="p-3.5 bg-[#f5f2ff] rounded-2xl border border-[#cfc2d2]/30 flex items-center justify-between gap-3">
+                        <div>
+                          <span className="text-xs font-bold text-[#1a1a26] block">
+                            {st.allowMultiplePerSlotLabel}
+                          </span>
+                          <span className="text-[11px] text-[#7e7482] block leading-tight mt-0.5">
+                            {st.allowMultiplePerSlotDesc}
+                          </span>
+                        </div>
+                        <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={allowMultipleBookingsPerSlot}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setAllowMultipleBookingsPerSlot(checked);
+                              if (checked) {
+                                const safeNext = Math.max(2, Math.min(100, Math.floor(Number(maxBookingsPerSlot) || 2)));
+                                setMaxBookingsPerSlot(safeNext);
+                                setMaxBookingsInput(String(safeNext));
+                              }
+                            }}
+                            className="sr-only peer"
+                          />
+                          <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
+                        </label>
+                      </div>
+
+                      {!allowMultipleBookingsPerSlot ? (
+                        <div className="bg-[#fcf8ff] rounded-2xl px-3.5 py-2.5 border border-[#cfc2d2]/30 flex items-center gap-2 text-xs font-bold text-[#2e004e]">
+                          <span className="material-symbols-outlined text-base text-[#4b0878]">looks_one</span>
+                          <span>{st.singleBookingPerSlotNote}</span>
+                        </div>
+                      ) : (
+                        <div className="bg-[#f5f2ff] rounded-2xl p-3.5 border border-[#cfc2d2]/30 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <label
+                              htmlFor="maxBookingsPerSlotInput"
+                              className="text-xs font-bold text-[#1a1a26] block"
+                            >
+                              {st.maxBookingsPerSlotLabel}
+                            </label>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = Math.max(2, maxBookingsPerSlot - 1);
+                                setMaxBookingsPerSlot(next);
+                                setMaxBookingsInput(String(next));
+                              }}
+                              className="w-8 h-8 rounded-xl bg-white text-[#2e004e] font-bold flex items-center justify-center shadow-xs border border-[#cfc2d2]/40 hover:bg-[#efecfd] active:scale-95 cursor-pointer"
+                              aria-label="-"
+                            >
+                              -
+                            </button>
+                            <input
+                              id="maxBookingsPerSlotInput"
+                              type="number"
+                              min={2}
+                              max={100}
+                              value={maxBookingsInput}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                setMaxBookingsInput(raw);
+                                const parsed = parseInt(raw, 10);
+                                if (Number.isFinite(parsed) && parsed >= 2) {
+                                  setMaxBookingsPerSlot(Math.min(100, parsed));
+                                }
+                              }}
+                              onBlur={() => {
+                                const parsed = parseInt(maxBookingsInput, 10);
+                                const clamped = Number.isFinite(parsed) ? Math.max(2, Math.min(100, parsed)) : 2;
+                                setMaxBookingsPerSlot(clamped);
+                                setMaxBookingsInput(String(clamped));
+                              }}
+                              className="w-16 text-center font-black text-sm text-[#1a1a26] bg-white border border-[#cfc2d2]/40 rounded-xl py-1.5 outline-none focus:border-[#2e004e]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = Math.min(100, maxBookingsPerSlot + 1);
+                                setMaxBookingsPerSlot(next);
+                                setMaxBookingsInput(String(next));
+                              }}
+                              className="w-8 h-8 rounded-xl bg-white text-[#2e004e] font-bold flex items-center justify-center shadow-xs border border-[#cfc2d2]/40 hover:bg-[#efecfd] active:scale-95 cursor-pointer"
+                              aria-label="+"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Equipo de estilistas / peluqueros (independiente de la capacidad por horario) */}
                   <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-[#cfc2d2]/40 space-y-4">
                     <div className="flex items-center justify-between pb-2 border-b border-[#efecfd]">
                       <div className="flex items-center gap-2.5">
                         <div className="w-9 h-9 rounded-xl bg-[#f5f2ff] flex items-center justify-center text-[#4b0878] shrink-0">
                           <span className="material-symbols-outlined text-xl">groups</span>
                         </div>
-                        <div>
-                          <h2 className="text-base font-extrabold text-[#1a1a26]">
-                            {st.simultaneousStaffCapacity}
-                          </h2>
-                          <p className="text-xs text-[#7e7482]">
-                            {st.maxSimultaneousAppointments}
-                          </p>
-                        </div>
+                        <span className="text-sm font-extrabold text-[#1a1a26]">
+                          {st.staffManagerTitle} ({staffList.length})
+                        </span>
                       </div>
-                      <span className="px-2.5 py-0.5 rounded-full bg-[#f2daff] text-[#2e004e] font-black text-xs">
-                        {simultaneousCapacity}
+                      <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
+                        {staffList.filter((s) => s.active).length} {ct.active}
                       </span>
                     </div>
 
-                    {/* Simultaneous toggle */}
-                    <div className="p-3.5 bg-[#f5f2ff] rounded-2xl border border-[#cfc2d2]/30 flex items-center justify-between gap-3">
-                      <div>
-                        <span className="text-xs font-bold text-[#1a1a26] block">
-                          {st.simultaneousStaffCapacity}
-                        </span>
-                        <span className="text-[11px] text-[#7e7482] block leading-tight">
-                          {st.maxSimultaneousAppointments}
-                        </span>
-                      </div>
-                      <label className="relative inline-flex items-center cursor-pointer shrink-0">
-                        <input
-                          type="checkbox"
-                          checked={allowSimultaneousStaff}
-                          onChange={(e) => {
-                            const val = e.target.checked;
-                            setAllowSimultaneousStaff(val);
-                            if (!val) {
-                              setSimultaneousCapacity(1);
-                            } else {
-                              setSimultaneousCapacity(2);
-                            }
-                          }}
-                          className="sr-only peer"
-                        />
-                        <div className="w-11 h-6 bg-[#cfc2d2] peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#2e004e]"></div>
-                      </label>
-                    </div>
+                    {staffList.length === 0 ? (
+                      <p className="text-xs text-[#7e7482] italic py-1">{st.noStaffYet}</p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {staffList.map((stMember) => {
+                          const isEditingThis = editingStaffId === stMember.id;
+                          const validServices = servicesList.filter(
+                            (svc) => Array.isArray(stMember.assignedServiceIds) && stMember.assignedServiceIds.includes(svc.id)
+                          );
 
-                    {/* Simultaneous capacity stepper */}
-                    <div className="space-y-2.5">
-                      <div className="bg-[#f5f2ff] rounded-2xl p-3 border border-[#cfc2d2]/30 flex items-center justify-between">
-                        <div>
-                          <span className="text-xs font-bold text-[#1a1a26] block">
-                            {st.maxSimultaneousAppointments}: {simultaneousCapacity}
-                          </span>
-                        </div>
+                          if (isEditingThis) {
+                            return (
+                              <div
+                                key={stMember.id}
+                                className="bg-[#fcf8ff] rounded-2xl p-3.5 border-2 border-[#2e004e]/35 space-y-2.5 text-xs"
+                              >
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[11px] font-extrabold text-[#2e004e] uppercase tracking-wide">
+                                    {st.editStaffTitle}
+                                  </span>
+                                </div>
 
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = Math.max(1, simultaneousCapacity - 1);
-                              setSimultaneousCapacity(next);
-                              if (next === 1) setAllowSimultaneousStaff(false);
-                            }}
-                            className="w-8 h-8 rounded-xl bg-white text-[#2e004e] font-bold flex items-center justify-center shadow-xs border border-[#cfc2d2]/40 hover:bg-[#efecfd] active:scale-95 cursor-pointer"
-                          >
-                            -
-                          </button>
-                          <span className="w-6 text-center font-black text-sm text-[#1a1a26]">
-                            {simultaneousCapacity}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = Math.min(8, simultaneousCapacity + 1);
-                              setSimultaneousCapacity(next);
-                              setAllowSimultaneousStaff(true);
-                            }}
-                            className="w-8 h-8 rounded-xl bg-white text-[#2e004e] font-bold flex items-center justify-center shadow-xs border border-[#cfc2d2]/40 hover:bg-[#efecfd] active:scale-95 cursor-pointer"
-                          >
-                            +
-                          </button>
-                        </div>
-                      </div>
+                                <div className="space-y-2">
+                                  <input
+                                    type="text"
+                                    placeholder={st.staffNamePlaceholder}
+                                    value={editStaffName}
+                                    onChange={(e) => setEditStaffName(e.target.value)}
+                                    className="w-full bg-white text-xs font-semibold px-3 py-2 rounded-xl border border-[#cfc2d2]/50 outline-none focus:border-[#2e004e]"
+                                  />
 
-                      {/* Staff shift schedule */}
-                      <StaffShiftScheduleManager
-                        schedule={staffScheduleConfig}
-                        onChangeSchedule={setStaffScheduleConfig}
-                      />
+                                  <div>
+                                    <label className="text-[11px] font-bold text-[#4c4451] block mb-1">
+                                      {st.staffRoleLabel}
+                                    </label>
+                                    <input
+                                      type="text"
+                                      placeholder={st.staffRolePlaceholder}
+                                      value={editStaffRole}
+                                      onChange={(e) => setEditStaffRole(e.target.value)}
+                                      className="w-full bg-white text-xs px-3 py-2 rounded-xl border border-[#cfc2d2]/50 outline-none focus:border-[#2e004e]"
+                                    />
+                                    <span className="text-[10px] text-[#7e7482] block mt-1">
+                                      {st.staffRoleHelper}
+                                    </span>
+                                  </div>
 
-                      {/* Staff members */}
-                      <div className="pt-2 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-[#4c4451]">
-                            {st.staffManagerTitle} ({staffList.length})
-                          </span>
-                          <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                            {staffList.filter((s) => s.active).length} {ct.active}
-                          </span>
-                        </div>
+                                  <div>
+                                    <label className="text-[11px] font-bold text-[#4c4451] block mb-1">
+                                      {st.staffWorkShiftLabel}
+                                    </label>
+                                    <select
+                                      value={editStaffShift}
+                                      onChange={(e) =>
+                                        setEditStaffShift(
+                                          e.target.value as 'todo_el_dia' | 'solo_manana' | 'solo_tarde'
+                                        )
+                                      }
+                                      className="w-full bg-white text-xs px-2.5 py-2 rounded-xl border border-[#cfc2d2]/50 font-semibold text-[#2e004e] outline-none cursor-pointer"
+                                    >
+                                      <option value="todo_el_dia">{st.shiftAllDay}</option>
+                                      <option value="solo_manana">{st.shiftMorningOnly}</option>
+                                      <option value="solo_tarde">{st.shiftAfternoonOnly}</option>
+                                    </select>
+                                  </div>
 
-                        <div className="space-y-2">
-                          {staffList.map((stMember) => (
+                                  <div>
+                                    <span className="text-[11px] font-bold text-[#4c4451] block mb-1.5">
+                                      {st.staffAssignedServicesLabel}
+                                    </span>
+                                    {servicesList.length === 0 ? (
+                                      <p className="text-[10px] text-[#7e7482] italic">{st.staffNoServicesHint}</p>
+                                    ) : (
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {servicesList.map((svc) => {
+                                          const checked = editStaffServiceIds.includes(svc.id);
+                                          return (
+                                            <button
+                                              key={svc.id}
+                                              type="button"
+                                              onClick={() =>
+                                                setEditStaffServiceIds((prev) =>
+                                                  prev.includes(svc.id)
+                                                    ? prev.filter((id) => id !== svc.id)
+                                                    : [...prev, svc.id]
+                                                )
+                                              }
+                                              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1 ${
+                                                checked
+                                                  ? 'bg-[#2e004e] text-white border-[#2e004e]'
+                                                  : 'bg-white text-[#4c4451] border-[#cfc2d2]/50 hover:bg-[#f5f2ff]'
+                                              }`}
+                                            >
+                                              <span className="material-symbols-outlined text-xs">
+                                                {checked ? 'check_box' : 'check_box_outline_blank'}
+                                              </span>
+                                              <span className="truncate max-w-[160px]">{svc.name}</span>
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#cfc2d2]/30">
+                                  <button
+                                    type="button"
+                                    onClick={handleCancelEditStaff}
+                                    className="px-3 py-1.5 rounded-xl bg-white text-[#4c4451] text-xs font-bold border border-[#cfc2d2]/50 hover:bg-gray-50 cursor-pointer"
+                                  >
+                                    {ct.cancel}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleSaveEditedStaff}
+                                    disabled={!editStaffName.trim()}
+                                    className="px-3.5 py-1.5 rounded-xl bg-[#2e004e] hover:bg-[#4b0878] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    {st.saveStaffBtn}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          return (
                             <div
                               key={stMember.id}
                               className="bg-[#f5f2ff] rounded-2xl p-3 flex flex-col gap-2 border border-[#cfc2d2]/30 text-xs"
@@ -2498,7 +3215,7 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => toggleStaffActive(stMember.id)}
-                                    className={`w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold transition-colors cursor-pointer ${
+                                    className={`w-6 h-6 rounded-lg flex items-center justify-center text-xs font-bold transition-colors cursor-pointer shrink-0 ${
                                       stMember.active ? 'bg-[#2e004e] text-white' : 'bg-[#cfc2d2] text-white'
                                     }`}
                                   >
@@ -2508,22 +3225,48 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                                   </button>
                                   <div className="min-w-0">
                                     <span className="font-bold text-[#1a1a26] truncate block">{stMember.name}</span>
-                                    <span className="text-[10px] text-[#7e7482] truncate block">{stMember.role}</span>
+                                    {stMember.role && (
+                                      <span className="text-[11px] text-[#7e7482] truncate block">{stMember.role}</span>
+                                    )}
                                   </div>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveStaff(stMember.id)}
-                                  className="w-7 h-7 rounded-lg text-[#7e7482] hover:text-[#ba1a1a] hover:bg-white flex items-center justify-center transition-colors cursor-pointer"
-                                  title={ct.delete}
-                                >
-                                  <span className="material-symbols-outlined text-sm">delete</span>
-                                </button>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditStaff(stMember)}
+                                    className="w-7 h-7 rounded-lg text-[#4b0878] hover:bg-white flex items-center justify-center transition-colors cursor-pointer"
+                                    title={ct.edit}
+                                  >
+                                    <span className="material-symbols-outlined text-sm">edit</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveStaff(stMember.id)}
+                                    className="w-7 h-7 rounded-lg text-[#7e7482] hover:text-[#ba1a1a] hover:bg-white flex items-center justify-center transition-colors cursor-pointer"
+                                    title={ct.delete}
+                                  >
+                                    <span className="material-symbols-outlined text-sm">delete</span>
+                                  </button>
+                                </div>
                               </div>
 
+                              {/* Assigned services */}
+                              {validServices.length > 0 && (
+                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                  {validServices.map((svc) => (
+                                    <span
+                                      key={svc.id}
+                                      className="text-[10px] font-bold text-[#2e004e] bg-white px-2 py-0.5 rounded-lg border border-[#cfc2d2]/40"
+                                    >
+                                      {svc.name}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+
                               <div className="flex items-center justify-between pt-1 border-t border-[#cfc2d2]/20 text-[11px]">
-                                <span className="text-[#7e7482] font-semibold">{st.staffManagerTitle}:</span>
+                                <span className="text-[#7e7482] font-semibold">{st.staffWorkShiftLabel}:</span>
                                 <select
                                   value={stMember.shiftAvailability || 'todo_el_dia'}
                                   onChange={(e) =>
@@ -2540,59 +3283,102 @@ export const AjustesView: React.FC<AjustesViewProps> = ({
                                 </select>
                               </div>
                             </div>
-                          ))}
-                        </div>
+                          );
+                        })}
+                      </div>
+                    )}
 
-                        {/* Add staff member */}
-                        <div className="bg-[#fcf8ff] rounded-2xl p-3 border border-[#cfc2d2]/40 space-y-2 mt-2">
-                          <span className="text-[11px] font-bold text-[#2e004e] block">
-                            {st.addStaffBtn}
-                          </span>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              placeholder={st.staffNamePlaceholder}
-                              value={newStaffName}
-                              onChange={(e) => setNewStaffName(e.target.value)}
-                              className="bg-white text-xs px-3 py-2 rounded-xl border border-[#cfc2d2]/40 outline-none"
-                            />
-                            <select
-                              value={newStaffRole}
-                              onChange={(e) => setNewStaffRole(e.target.value)}
-                              className="bg-white text-xs px-2 py-2 rounded-xl border border-[#cfc2d2]/40 outline-none cursor-pointer"
-                            >
-                              <option value="Estilista de corte">{st.staffRoleStylist}</option>
-                              <option value="Especialista en baño">{st.staffRoleBather}</option>
-                              <option value="Asistente general">{st.staffRoleAssistant}</option>
-                            </select>
+                    {/* Add staff member */}
+                    <div className="bg-[#fcf8ff] rounded-2xl p-3.5 border border-[#cfc2d2]/40 space-y-2.5 mt-2">
+                      <span className="text-[11px] font-bold text-[#2e004e] block">
+                        {st.addStaffBtn}
+                      </span>
+
+                      <input
+                        type="text"
+                        placeholder={st.staffNamePlaceholder}
+                        value={newStaffName}
+                        onChange={(e) => setNewStaffName(e.target.value)}
+                        className="w-full bg-white text-xs px-3 py-2 rounded-xl border border-[#cfc2d2]/40 outline-none focus:border-[#2e004e]"
+                      />
+
+                      <div>
+                        <label className="text-[11px] font-bold text-[#4c4451] block mb-1">
+                          {st.staffRoleLabel}
+                        </label>
+                        <input
+                          type="text"
+                          placeholder={st.staffRolePlaceholder}
+                          value={newStaffRole}
+                          onChange={(e) => setNewStaffRole(e.target.value)}
+                          className="w-full bg-white text-xs px-3 py-2 rounded-xl border border-[#cfc2d2]/40 outline-none focus:border-[#2e004e]"
+                        />
+                        <span className="text-[10px] text-[#7e7482] block mt-1">
+                          {st.staffRoleHelper}
+                        </span>
+                      </div>
+
+                      <div>
+                        <span className="text-[11px] font-bold text-[#4c4451] block mb-1.5">
+                          {st.staffAssignedServicesLabel}
+                        </span>
+                        {servicesList.length === 0 ? (
+                          <p className="text-[10px] text-[#7e7482] italic">{st.staffNoServicesHint}</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {servicesList.map((svc) => {
+                              const isChecked = newStaffServiceIds.includes(svc.id);
+                              return (
+                                <button
+                                  key={svc.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setNewStaffServiceIds((prev) =>
+                                      prev.includes(svc.id)
+                                        ? prev.filter((id) => id !== svc.id)
+                                        : [...prev, svc.id]
+                                    )
+                                  }
+                                  className={`px-2.5 py-1 rounded-xl text-[11px] font-bold border transition-all cursor-pointer flex items-center gap-1 ${
+                                    isChecked
+                                      ? 'bg-[#2e004e] text-white border-[#2e004e]'
+                                      : 'bg-white text-[#4c4451] border-[#cfc2d2]/40 hover:bg-[#f5f2ff]'
+                                  }`}
+                                >
+                                  <span className="material-symbols-outlined text-xs">
+                                    {isChecked ? 'check_box' : 'check_box_outline_blank'}
+                                  </span>
+                                  <span className="truncate max-w-[160px]">{svc.name}</span>
+                                </button>
+                              );
+                            })}
                           </div>
+                        )}
+                      </div>
 
-                          <div className="flex items-center justify-between gap-2 pt-1">
-                            <div className="flex items-center gap-1.5 text-[11px] text-[#7e7482]">
-                              <select
-                                value={newStaffShift}
-                                onChange={(e) =>
-                                  setNewStaffShift(
-                                    e.target.value as 'todo_el_dia' | 'solo_manana' | 'solo_tarde'
-                                  )
-                                }
-                                className="bg-white text-xs px-2 py-1 rounded-lg border border-[#cfc2d2]/30 outline-none cursor-pointer"
-                              >
-                                <option value="todo_el_dia">{st.shiftAllDay}</option>
-                                <option value="solo_manana">{st.shiftMorningOnly}</option>
-                                <option value="solo_tarde">{st.shiftAfternoonOnly}</option>
-                              </select>
-                            </div>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <select
+                          value={newStaffShift}
+                          onChange={(e) =>
+                            setNewStaffShift(
+                              e.target.value as 'todo_el_dia' | 'solo_manana' | 'solo_tarde'
+                            )
+                          }
+                          className="bg-white text-xs px-2.5 py-1.5 rounded-xl border border-[#cfc2d2]/40 font-semibold text-[#2e004e] outline-none cursor-pointer"
+                        >
+                          <option value="todo_el_dia">{st.shiftAllDay}</option>
+                          <option value="solo_manana">{st.shiftMorningOnly}</option>
+                          <option value="solo_tarde">{st.shiftAfternoonOnly}</option>
+                        </select>
 
-                            <button
-                              type="button"
-                              onClick={handleAddStaff}
-                              className="px-3 py-2 bg-[#2e004e] hover:bg-[#4b0878] text-white text-xs font-bold rounded-xl active:scale-95 transition-all cursor-pointer shrink-0"
-                            >
-                              {st.addStaffBtn}
-                            </button>
-                          </div>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAddStaff}
+                          disabled={!newStaffName.trim()}
+                          className="px-3.5 py-2 bg-[#2e004e] hover:bg-[#4b0878] text-white text-xs font-bold rounded-xl active:scale-95 transition-all cursor-pointer shrink-0 disabled:opacity-50"
+                        >
+                          {st.addStaffBtn}
+                        </button>
                       </div>
                     </div>
                   </div>

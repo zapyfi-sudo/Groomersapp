@@ -460,7 +460,11 @@ export async function createNewBusinessAccount(params: {
     coordinates: undefined,
     bookingSlug: initialSlug,
     whatsappTemplates: getDefaultWhatsAppTemplates(resolvedLang),
-    simultaneousCapacity: 2,
+    allowMultipleBookingsPerSlot: false,
+    maxBookingsPerSlot: 2,
+    allowSimultaneousStaff: false,
+    maxSimultaneousAppointments: 1,
+    simultaneousCapacity: 1,
     updatedAt: now,
     // Clean starting services as editable defaults
     services: [
@@ -810,7 +814,12 @@ export async function getPublicBusinessProfile(businessIdOrSlug: string): Promis
         workingDays: matched.config.workingDays,
         openTime: matched.config.openTime,
         closeTime: matched.config.closeTime,
-        simultaneousCapacity: matched.config.simultaneousCapacity || 2,
+        allowMultipleBookingsPerSlot: matched.config.allowMultipleBookingsPerSlot === true,
+        maxBookingsPerSlot: matched.config.maxBookingsPerSlot,
+        allowSimultaneousStaff: matched.config.allowMultipleBookingsPerSlot === true,
+        simultaneousCapacity: matched.config.allowMultipleBookingsPerSlot === true
+          ? Math.max(2, Number(matched.config.maxBookingsPerSlot) || Number(matched.config.simultaneousCapacity) || 2)
+          : 1,
         morningOpen: matched.config.morningOpen,
         morningClose: matched.config.morningClose,
         lunchStart: matched.config.lunchStart,
@@ -828,6 +837,8 @@ export async function getPublicBusinessProfile(businessIdOrSlug: string): Promis
         bookingSlug: matched.config.bookingSlug,
         reviewSlug: matched.config.reviewSlug,
         activeDays: matched.config.activeDays,
+        customizeHoursByDay: matched.config.customizeHoursByDay === true,
+        customHoursByDay: matched.config.customHoursByDay,
         services: (matched.config.services || []).filter((s: SalonService) => s.active !== false),
         reviews: matched.config.reviews || [],
         medicationFee: matched.config.medicationFee || 0,

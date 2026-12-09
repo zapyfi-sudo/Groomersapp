@@ -8,8 +8,8 @@ import {
   isSpecificTimeBookingEnabled,
   getDailyQuotaAvailability,
   isDateMatching,
-  isAppointmentConsumingQuota,
-  getConfiguredGeneralHours
+  getConfiguredGeneralHours,
+  generateAvailableTimeSlots
 } from '../utils/scheduleUtils';
 import type { AppointmentSaveResult } from '../utils/api';
 import { useTranslation } from '../utils/i18n/I18nContext';
@@ -41,7 +41,7 @@ interface NewAppointmentViewProps {
 export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
   onClose,
   onAppointmentCreated,
-  simultaneousCapacity = 2,
+  simultaneousCapacity = 1,
   existingAppointments = [],
   existingPets = [],
   salonConfig,
@@ -173,78 +173,29 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
     [salonConfig, existingAppointments, selectedDate]
   );
 
-  // Step 3: Dynamic Time Slot Generation (only used when specific-time mode is enabled)
+  // Step 3: Dynamic Time Slot Generation (shared overlap-aware capacity rules)
   const timeSlots = useMemo(() => {
     if (!isSpecificTimeMode) return [];
+    const fallbackConfig = {
+      ...(salonConfig || {}),
+      allowMultipleBookingsPerSlot:
+        salonConfig?.allowMultipleBookingsPerSlot !== undefined
+          ? salonConfig.allowMultipleBookingsPerSlot
+          : simultaneousCapacity > 1 && salonConfig?.allowSimultaneousStaff === true,
+      maxBookingsPerSlot:
+        salonConfig?.maxBookingsPerSlot !== undefined
+          ? salonConfig.maxBookingsPerSlot
+          : Math.max(2, simultaneousCapacity || 2)
+    } as SalonConfig;
 
-    const morningOpen = salonConfig?.morningOpen || '08:00';
-    const morningClose = salonConfig?.morningClose || '12:30';
-    const hasDoubleShift = salonConfig?.hasDoubleShift ?? true;
-    const afternoonOpen = salonConfig?.afternoonOpen || '14:00';
-    const afternoonClose = salonConfig?.afternoonClose || '19:30';
-
-    const parseMins = (tStr: string) => {
-      const [h, m] = tStr.split(':').map((v) => parseInt(v, 10) || 0);
-      return h * 60 + m;
-    };
-
-    const formatMins = (mTotal: number) => {
-      const h = Math.floor(mTotal / 60);
-      const m = mTotal % 60;
-      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-    };
-
-    const slots: { time: string; available: boolean; bookedCount: number }[] = [];
-    const capacityLimit = salonConfig?.allowSimultaneousStaff === false ? 1 : simultaneousCapacity || 2;
-    const duration = activeService?.durationMin || 60;
-    const intervalSetting = salonConfig?.appointmentIntervalMinutes;
-    const step = intervalSetting === -1
-      ? Math.max(duration, 15)
-      : (Number(intervalSetting) > 0 ? Number(intervalSetting) : 30);
-
-    // Morning shift slots
-    const mStart = parseMins(morningOpen);
-    const mEnd = parseMins(morningClose);
-
-    for (let current = mStart; current + duration <= mEnd; current += step) {
-      const timeStr = formatMins(current);
-      const booked = existingAppointments.filter(
-        (a) =>
-          isAppointmentConsumingQuota(a) &&
-          isDateMatching(a.date, selectedDate) &&
-          ((a.time || '') === timeStr || (a.time || '').startsWith(timeStr))
-      ).length;
-
-      slots.push({
-        time: timeStr,
-        available: booked < capacityLimit,
-        bookedCount: booked
-      });
-    }
-
-    // Afternoon shift slots
-    if (hasDoubleShift) {
-      const aStart = parseMins(afternoonOpen);
-      const aEnd = parseMins(afternoonClose);
-      for (let current = aStart; current + duration <= aEnd; current += step) {
-        const timeStr = formatMins(current);
-        const booked = existingAppointments.filter(
-          (a) =>
-            isAppointmentConsumingQuota(a) &&
-            isDateMatching(a.date, selectedDate) &&
-            ((a.time || '') === timeStr || (a.time || '').startsWith(timeStr))
-        ).length;
-
-        slots.push({
-          time: timeStr,
-          available: booked < capacityLimit,
-          bookedCount: booked
-        });
-      }
-    }
-
-    return slots;
-  }, [isSpecificTimeMode, salonConfig, simultaneousCapacity, activeService, selectedDate, existingAppointments]);
+    return generateAvailableTimeSlots({
+      config: fallbackConfig,
+      selectedDate,
+      serviceDurationMin: activeService?.durationMin || 60,
+      existingAppointments,
+      lang
+    });
+  }, [isSpecificTimeMode, salonConfig, simultaneousCapacity, activeService, selectedDate, existingAppointments, lang]);
 
   const [selectedTime, setSelectedTime] = useState<string>('');
   const [isCustomTime, setIsCustomTime] = useState<boolean>(false);
@@ -274,11 +225,13 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
   React.useEffect(() => {
     if (!isSpecificTimeMode) return;
     const firstAvail = timeSlots.find((s) => s.available);
-    if (firstAvail) {
-      setSelectedTime(firstAvail.time);
-    } else if (timeSlots[0]) {
-      setSelectedTime(timeSlots[0].time);
-    }
+    setSelectedTime((prevTime) => {
+      if (prevTime) {
+        const currentMatch = timeSlots.find((s) => s.time === prevTime);
+        if (currentMatch?.available) return prevTime;
+      }
+      return firstAvail ? firstAvail.time : '';
+    });
   }, [isSpecificTimeMode, timeSlots, selectedDate]);
 
   // Step 4: Tutor & Pet Info (Unified fields matching public booking)
@@ -365,9 +318,17 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
         setFormError(mt.errSelectTime);
         return;
       }
-      if (isCustomTime && !customValidation.isValid) {
-        setFormError(customValidation.reason || mt.errInvalidCustomTime);
-        return;
+      if (isCustomTime) {
+        if (!customValidation.isValid) {
+          setFormError(customValidation.reason || mt.errInvalidCustomTime);
+          return;
+        }
+      } else {
+        const matchedSlot = timeSlots.find((s) => s.time === effectiveTime);
+        if (!matchedSlot || !matchedSlot.available) {
+          setFormError(mt.errSlotFull);
+          return;
+        }
       }
     } else {
       if (!selectedDateQuota.isWorkingDay || selectedDateQuota.isFull) {
@@ -420,6 +381,7 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
       tutorName: tutorName.trim(),
       tutorPhone: whatsappPhone.trim(),
       serviceName: activeService.name,
+      serviceDurationMin: Number(activeService.durationMin) || 60,
       time: effectiveTime,
       bookingMode: isSpecificTimeMode ? 'specific_time' : 'daily_quota',
       isArrivalOrder: !isSpecificTimeMode,
@@ -469,11 +431,21 @@ export const NewAppointmentView: React.FC<NewAppointmentViewProps> = ({
         res === false ||
         (typeof res === 'object' && res !== null && res.success === false);
       if (failed) {
+        const errorCode = typeof res === 'object' && res !== null ? res.code : undefined;
+        const isSlotFull = errorCode === 'SLOT_FULL';
+        const isOutsideHours =
+          errorCode === 'OUTSIDE_HOURS' || (isSpecificTimeMode && errorCode === 'CLOSED_DAY');
         const isQuotaConflict =
-          typeof res === 'object' &&
-          res !== null &&
-          (res.code === 'DAILY_QUOTA_FULL' || res.code === 'CLOSED_DAY');
-        setFormError(isQuotaConflict ? mt.errNoDailyQuota : mt.errSaveDb);
+          errorCode === 'DAILY_QUOTA_FULL' || (!isSpecificTimeMode && errorCode === 'CLOSED_DAY');
+        setFormError(
+          isSlotFull
+            ? mt.errSlotFull
+            : isOutsideHours
+            ? mt.errOutsideHours
+            : isQuotaConflict
+            ? mt.errNoDailyQuota
+            : mt.errSaveDb
+        );
         setIsSubmitting(false);
         isSubmittingRef.current = false;
       } else {

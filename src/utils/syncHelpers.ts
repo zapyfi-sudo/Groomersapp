@@ -271,6 +271,30 @@ export function reconcileBusinessSources(
       newer.config.useSpecificTimeBooking !== undefined
         ? newer.config.useSpecificTimeBooking
         : older.config.useSpecificTimeBooking,
+    allowMultipleBookingsPerSlot:
+      newer.config.allowMultipleBookingsPerSlot !== undefined
+        ? newer.config.allowMultipleBookingsPerSlot
+        : older.config.allowMultipleBookingsPerSlot,
+    maxBookingsPerSlot:
+      newer.config.maxBookingsPerSlot !== undefined
+        ? newer.config.maxBookingsPerSlot
+        : older.config.maxBookingsPerSlot,
+    allowSimultaneousStaff:
+      newer.config.allowSimultaneousStaff !== undefined
+        ? newer.config.allowSimultaneousStaff
+        : older.config.allowSimultaneousStaff,
+    simultaneousCapacity:
+      newer.config.simultaneousCapacity !== undefined
+        ? newer.config.simultaneousCapacity
+        : older.config.simultaneousCapacity,
+    maxSimultaneousAppointments:
+      newer.config.maxSimultaneousAppointments !== undefined
+        ? newer.config.maxSimultaneousAppointments
+        : older.config.maxSimultaneousAppointments,
+    staffMembers:
+      newer.config.staffMembers !== undefined
+        ? newer.config.staffMembers
+        : older.config.staffMembers,
     dailyMaxAppointments:
       newer.config.dailyMaxAppointments !== undefined
         ? newer.config.dailyMaxAppointments
@@ -293,6 +317,14 @@ export function reconcileBusinessSources(
         : older.config.generalCloseTime,
     activeDays:
       newer.config.activeDays !== undefined ? newer.config.activeDays : older.config.activeDays,
+    customizeHoursByDay:
+      newer.config.customizeHoursByDay !== undefined
+        ? newer.config.customizeHoursByDay
+        : older.config.customizeHoursByDay,
+    customHoursByDay:
+      newer.config.customHoursByDay !== undefined
+        ? newer.config.customHoursByDay
+        : older.config.customHoursByDay,
     services: resolvedServices,
     reviews: mergedReviews,
     updatedAt: newer.config.updatedAt || newer.updatedAt || older.config.updatedAt || older.updatedAt

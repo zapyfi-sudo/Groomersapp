@@ -1,4 +1,4 @@
-import { SalonConfig, Appointment } from '../types';
+import { SalonConfig, Appointment, DayScheduleConfig } from '../types';
 import { AppLanguage, getTranslations } from './translations';
 
 export interface TimeSlot {
@@ -210,6 +210,8 @@ export function toCalendarDateKey(raw?: string): string | null {
 
 export type WeekdayLetter = 'L' | 'M' | 'X' | 'J' | 'V' | 'S' | 'D';
 
+export const WEEKDAY_ORDER: WeekdayLetter[] = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
+
 const JS_DAY_TO_LETTER: WeekdayLetter[] = ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
 
 /**
@@ -225,6 +227,259 @@ export function getWeekdayLetterForDate(dateOrStr: Date | string): WeekdayLetter
   if (!y || !m || !d) return null;
   const local = new Date(y, m - 1, d);
   return isNaN(local.getTime()) ? null : JS_DAY_TO_LETTER[local.getDay()];
+}
+
+/**
+ * Returns the localized full day name for a WeekdayLetter ('L'..'D').
+ */
+export function getWeekdayFullName(day: WeekdayLetter, lang: AppLanguage = 'es-LA'): string {
+  const s = getTranslations(lang).settings;
+  switch (day) {
+    case 'L': return s.dayFullL;
+    case 'M': return s.dayFullM;
+    case 'X': return s.dayFullX;
+    case 'J': return s.dayFullJ;
+    case 'V': return s.dayFullV;
+    case 'S': return s.dayFullS;
+    case 'D': return s.dayFullD;
+  }
+}
+
+/**
+ * Returns the effective working day letters configured for the business.
+ */
+export function getEffectiveWorkingDays(config?: Partial<SalonConfig> | null): WeekdayLetter[] {
+  if (Array.isArray(config?.activeDays) && config!.activeDays!.length > 0) {
+    const valid = config!.activeDays!.filter((d): d is WeekdayLetter =>
+      WEEKDAY_ORDER.includes(d as WeekdayLetter)
+    );
+    if (valid.length > 0) return valid;
+  }
+  return ['L', 'M', 'X', 'J', 'V', 'S'];
+}
+
+/**
+ * Builds a normalized DayScheduleConfig snapshot from general business hours without fabricating fake values.
+ */
+export function buildDayScheduleFromGeneral(source: {
+  openTime?: string;
+  closeTime?: string;
+  hasDoubleShift?: boolean;
+  morningOpen?: string;
+  morningClose?: string;
+  lunchStart?: string;
+  lunchEnd?: string;
+  afternoonOpen?: string;
+  afternoonClose?: string;
+}): DayScheduleConfig {
+  const hasDouble = Boolean(source.hasDoubleShift);
+  const openRaw = source.openTime || source.morningOpen || '08:00';
+  const closeRaw = !hasDouble
+    ? (source.closeTime || source.afternoonClose || source.morningClose || '19:00')
+    : (source.closeTime || source.afternoonClose || '19:30');
+  const mOpen = timeTo24H(source.morningOpen || openRaw);
+  const mClose = timeTo24H(source.morningClose || '12:30');
+  const lStart = timeTo24H(source.lunchStart || source.morningClose || '12:30');
+  const lEnd = timeTo24H(source.lunchEnd || source.afternoonOpen || '13:30');
+  const aOpen = timeTo24H(source.afternoonOpen || '14:00');
+  const aClose = timeTo24H(source.afternoonClose || closeRaw);
+
+  return {
+    openTime: timeTo24H(openRaw),
+    closeTime: timeTo24H(closeRaw),
+    hasDoubleShift: hasDouble,
+    morningOpen: mOpen,
+    morningClose: mClose,
+    lunchStart: lStart,
+    lunchEnd: lEnd,
+    afternoonOpen: aOpen,
+    afternoonClose: aClose
+  };
+}
+
+export interface ResolvedDaySchedule extends DayScheduleConfig {
+  isWorkingDay: boolean;
+  dayLetter: WeekdayLetter | null;
+  isCustomizedDay: boolean;
+}
+
+/**
+ * Resolves the authoritative operating hours for a specific calendar date,
+ * supporting activeDays, general continuous/double-shift schedule, and per-day overrides.
+ */
+export function resolveScheduleForDate(
+  config: Partial<SalonConfig> | null | undefined,
+  targetDate: Date | string
+): ResolvedDaySchedule {
+  const dayLetter = getWeekdayLetterForDate(targetDate);
+  const activeDays = getEffectiveWorkingDays(config);
+
+  if (dayLetter && !activeDays.includes(dayLetter)) {
+    return {
+      isWorkingDay: false,
+      dayLetter,
+      isCustomizedDay: false,
+      hasDoubleShift: false,
+      openTime: '',
+      closeTime: '',
+      morningOpen: '',
+      morningClose: '',
+      lunchStart: '',
+      lunchEnd: '',
+      afternoonOpen: '',
+      afternoonClose: ''
+    };
+  }
+
+  const customDayCfg =
+    config?.customizeHoursByDay === true &&
+    dayLetter &&
+    config?.customHoursByDay &&
+    config.customHoursByDay[dayLetter]
+      ? config.customHoursByDay[dayLetter]!
+      : null;
+
+  if (customDayCfg) {
+    const hasDouble =
+      Boolean(customDayCfg.hasDoubleShift) &&
+      Boolean(
+        customDayCfg.morningOpen &&
+        customDayCfg.morningClose &&
+        customDayCfg.afternoonOpen &&
+        customDayCfg.afternoonClose
+      );
+    const open = timeTo24H(customDayCfg.openTime || customDayCfg.morningOpen || config?.openTime || '08:00');
+    const close = timeTo24H(
+      customDayCfg.closeTime || customDayCfg.afternoonClose || customDayCfg.morningClose || config?.closeTime || '19:00'
+    );
+    const mOpen = timeTo24H(customDayCfg.morningOpen || open);
+    const mClose = timeTo24H(customDayCfg.morningClose || '12:30');
+    const lStart = timeTo24H(customDayCfg.lunchStart || customDayCfg.morningClose || '12:30');
+    const lEnd = timeTo24H(customDayCfg.lunchEnd || customDayCfg.afternoonOpen || '13:30');
+    const aOpen = timeTo24H(customDayCfg.afternoonOpen || '14:00');
+    const aClose = timeTo24H(customDayCfg.afternoonClose || close);
+
+    return {
+      isWorkingDay: true,
+      dayLetter,
+      isCustomizedDay: true,
+      hasDoubleShift: hasDouble,
+      openTime: open,
+      closeTime: close,
+      morningOpen: mOpen,
+      morningClose: mClose,
+      lunchStart: lStart,
+      lunchEnd: lEnd,
+      afternoonOpen: aOpen,
+      afternoonClose: aClose
+    };
+  }
+
+  const general = buildDayScheduleFromGeneral(config || {});
+  const hasDouble =
+    Boolean(general.hasDoubleShift) &&
+    Boolean(general.morningOpen && general.morningClose && general.afternoonOpen && general.afternoonClose);
+
+  return {
+    isWorkingDay: true,
+    dayLetter,
+    isCustomizedDay: false,
+    ...general,
+    hasDoubleShift: hasDouble
+  };
+}
+
+/**
+ * Formats a concise human-readable time range for a DayScheduleConfig
+ * e.g. "08:00 – 16:00" or "08:00 – 11:00 / 13:00 – 18:00".
+ */
+export function formatDayScheduleSummary(schedule: DayScheduleConfig): string {
+  if (schedule.hasDoubleShift) {
+    return `${timeTo24H(schedule.morningOpen)} – ${timeTo24H(schedule.morningClose)} / ${timeTo24H(schedule.afternoonOpen)} – ${timeTo24H(schedule.afternoonClose)}`;
+  }
+  const open = timeTo24H(schedule.openTime || schedule.morningOpen || '08:00');
+  const close = timeTo24H(schedule.closeTime || schedule.afternoonClose || schedule.morningClose || '19:00');
+  return `${open} – ${close}`;
+}
+
+/**
+ * Validates that a single day/general schedule has non-inverted and non-overlapping hours.
+ */
+export function validateDayScheduleRange(
+  schedule: DayScheduleConfig,
+  dayPrefix?: string,
+  lang: AppLanguage = 'es-LA'
+): string | null {
+  const s = getTranslations(lang).settings;
+  const wrap = (msg: string) => (dayPrefix ? `${dayPrefix}: ${msg}` : msg);
+
+  if (!schedule.hasDoubleShift) {
+    const openMins = parseTimeToMinutes(schedule.openTime || schedule.morningOpen);
+    const closeMins = parseTimeToMinutes(schedule.closeTime || schedule.afternoonClose || schedule.morningClose);
+    if (openMins >= closeMins) {
+      return wrap(s.errScheduleOpenBeforeClose);
+    }
+    return null;
+  }
+
+  const mStart = parseTimeToMinutes(schedule.morningOpen);
+  const mEnd = parseTimeToMinutes(schedule.morningClose);
+  const aStart = parseTimeToMinutes(schedule.afternoonOpen);
+  const aEnd = parseTimeToMinutes(schedule.afternoonClose);
+  const lStart = parseTimeToMinutes(schedule.lunchStart || schedule.morningClose);
+  const lEnd = parseTimeToMinutes(schedule.lunchEnd || schedule.afternoonOpen);
+
+  if (mStart >= mEnd) {
+    return wrap(s.errScheduleMorningBeforeClose);
+  }
+  if (aStart >= aEnd) {
+    return wrap(s.errScheduleAfternoonBeforeClose);
+  }
+  if (mEnd > aStart) {
+    return wrap(s.errScheduleShiftsOverlap);
+  }
+  if (lStart >= lEnd) {
+    return wrap(s.errScheduleLunchRange);
+  }
+  return null;
+}
+
+/**
+ * Validates the entire specific-time operating hours configuration before saving.
+ */
+export function validateSpecificTimeScheduleConfig({
+  activeDays,
+  customizeHoursByDay,
+  generalSchedule,
+  customHoursByDay,
+  lang = 'es-LA'
+}: {
+  activeDays: string[];
+  customizeHoursByDay: boolean;
+  generalSchedule: DayScheduleConfig;
+  customHoursByDay?: Partial<Record<WeekdayLetter, DayScheduleConfig>>;
+  lang?: AppLanguage;
+}): { valid: boolean; error?: string } {
+  const s = getTranslations(lang).settings;
+  if (!Array.isArray(activeDays) || activeDays.length === 0) {
+    return { valid: false, error: s.errSelectWorkingDay };
+  }
+
+  if (!customizeHoursByDay) {
+    const err = validateDayScheduleRange(generalSchedule, undefined, lang);
+    return err ? { valid: false, error: err } : { valid: true };
+  }
+
+  for (const dayKey of WEEKDAY_ORDER) {
+    if (!activeDays.includes(dayKey)) continue;
+    const daySchedule = customHoursByDay?.[dayKey] || generalSchedule;
+    const err = validateDayScheduleRange(daySchedule, getWeekdayFullName(dayKey, lang), lang);
+    if (err) {
+      return { valid: false, error: err };
+    }
+  }
+
+  return { valid: true };
 }
 
 /**
@@ -402,6 +657,105 @@ export function isDateMatching(dateA?: string, dateB?: string): boolean {
   return normalize(dateA) === normalize(dateB);
 }
 
+export const MAX_SLOT_BOOKING_CAPACITY = 100;
+
+/**
+ * Resolves the effective max simultaneous bookings per hourly slot.
+ * Strictly defaults to 1 whenever `allowMultipleBookingsPerSlot !== true`,
+ * ensuring legacy/unconfigured accounts or stylist counts never implicitly allow double bookings.
+ */
+export function getSlotBookingCapacity(config?: Partial<SalonConfig> | null): number {
+  if (!config || config.allowMultipleBookingsPerSlot !== true) {
+    return 1;
+  }
+  const rawMax = Number(
+    config.maxBookingsPerSlot ?? config.simultaneousCapacity ?? config.maxSimultaneousAppointments ?? 2
+  );
+  if (!Number.isFinite(rawMax)) return 2;
+  return Math.max(2, Math.min(MAX_SLOT_BOOKING_CAPACITY, Math.floor(rawMax)));
+}
+
+/**
+ * Resolves real duration in minutes for an existing appointment.
+ * Prefers explicit `serviceDurationMin` stored on the appointment, then matching service definition, else 60 min.
+ */
+export function getAppointmentDurationMinutes(
+  apt?: Partial<Appointment> | null,
+  config?: Partial<SalonConfig> | null
+): number {
+  const storedDur = Number(apt?.serviceDurationMin);
+  if (Number.isFinite(storedDur) && storedDur > 0) {
+    return Math.max(15, Math.floor(storedDur));
+  }
+  const targetName = (apt?.serviceName || '').toLowerCase().trim();
+  if (targetName && Array.isArray(config?.services)) {
+    const matched = config!.services.find(
+      (s) => s && (s.name || '').toLowerCase().trim() === targetName
+    );
+    const svcDur = Number(matched?.durationMin);
+    if (Number.isFinite(svcDur) && svcDur > 0) {
+      return Math.max(15, Math.floor(svcDur));
+    }
+  }
+  return 60;
+}
+
+/**
+ * Counts active timed appointments overlapping `[startMins, startMins + durationMin)` on `targetDate`.
+ */
+export function countOverlappingAppointmentsForSlot({
+  config,
+  targetDate,
+  startMins,
+  durationMin = 60,
+  existingAppointments = [],
+  excludeAppointmentId,
+  selectedGroomer
+}: {
+  config?: Partial<SalonConfig> | null;
+  targetDate: string;
+  startMins: number;
+  durationMin?: number;
+  existingAppointments?: Partial<Appointment>[];
+  excludeAppointmentId?: string;
+  selectedGroomer?: string;
+}): { overlappingCount: number; groomerConflict: boolean } {
+  const endMins = startMins + Math.max(15, durationMin || 60);
+  let overlappingCount = 0;
+  let groomerConflict = false;
+  const seenIds = new Set<string>();
+
+  for (const apt of existingAppointments) {
+    if (!apt) continue;
+    if (excludeAppointmentId && apt.id === excludeAppointmentId) continue;
+    if (apt.id) {
+      if (seenIds.has(apt.id)) continue;
+      seenIds.add(apt.id);
+    }
+    if (!(apt.time || '').trim()) continue;
+    if (!isAppointmentConsumingQuota(apt)) continue;
+    if (!isDateMatching(apt.date, targetDate)) continue;
+
+    const aptStart = parseTimeToMinutes(apt.time);
+    const aptDuration = getAppointmentDurationMinutes(apt, config);
+    const aptEnd = aptStart + aptDuration;
+
+    // Two intervals [A_start, A_end) and [B_start, B_end) overlap iff A_start < B_end && A_end > B_start
+    if (startMins < aptEnd && endMins > aptStart) {
+      overlappingCount++;
+      if (
+        selectedGroomer &&
+        apt.groomer &&
+        apt.groomer.toLowerCase().trim() === selectedGroomer.toLowerCase().trim()
+      ) {
+        groomerConflict = true;
+      }
+    }
+  }
+
+  return { overlappingCount, groomerConflict };
+}
+
 export interface GenerateSlotsOptions {
   config: SalonConfig;
   selectedDate: string;
@@ -414,10 +768,9 @@ export interface GenerateSlotsOptions {
 /**
  * Generates available start time slots for appointments based on:
  * 1. Business shift schedules (morning, lunch pause, afternoon, or continuous)
- * 2. Configured interval (15, 30, or 60 minutes; defaults to 30)
+ * 2. Configured interval (15, 30, 45, 60, or -1 = service duration; defaults to 30)
  * 3. Service duration (must finish before closing or before lunch break)
- * 4. Active appointments on the date (overlapping time windows and capacity limit)
- * 5. Groomer specific conflict check if a groomer is selected
+ * 4. Active appointments on the date (overlapping time windows and explicit slot capacity limit)
  */
 export function generateAvailableTimeSlots({
   config,
@@ -429,33 +782,33 @@ export function generateAvailableTimeSlots({
 }: GenerateSlotsOptions): TimeSlot[] {
   if (!config || !selectedDate) return [];
 
-  // Interval configured by business: 15, 30, or 60 (defaults to 30)
-  const step = Number(config.appointmentIntervalMinutes) > 0 ? Number(config.appointmentIntervalMinutes) : 30;
+  const resolved = resolveScheduleForDate(config, selectedDate);
+  if (!resolved.isWorkingDay) return [];
+
   const duration = Math.max(15, serviceDurationMin || 60);
+  const rawInterval = Number(config.appointmentIntervalMinutes);
+  const step = rawInterval === -1
+    ? Math.max(15, duration)
+    : (rawInterval > 0 ? rawInterval : 30);
 
-  // Capacity limit
-  const capacityLimit =
-    config.allowSimultaneousStaff === false
-      ? 1
-      : Math.max(1, config.simultaneousCapacity || 2);
+  const capacityLimit = getSlotBookingCapacity(config);
 
-  // Filter out cancelled and untimed arrival-order appointments when checking clock overlaps
   const activeAppointmentsOnDate = existingAppointments.filter((a) => {
     if (!a || !(a.time || '').trim()) return false;
     if (!isAppointmentConsumingQuota(a)) return false;
     return isDateMatching(a.date, selectedDate);
   });
 
-  // Helper to determine service duration of existing appointments
-  const getAppointmentDuration = (apt: Appointment): number => {
-    if (!config.services) return 60;
-    const matched = config.services.find(
-      (s) => s.name?.toLowerCase().trim() === apt.serviceName?.toLowerCase().trim()
-    );
-    return matched?.durationMin || 60;
-  };
+  const hasDouble = resolved.hasDoubleShift;
+  const lunchStartMins = hasDouble
+    ? parseTimeToMinutes(resolved.lunchStart || resolved.morningClose || '12:30')
+    : 0;
+  const lunchEndMins = hasDouble
+    ? parseTimeToMinutes(resolved.lunchEnd || resolved.afternoonOpen || '13:30')
+    : 0;
 
   const slots: TimeSlot[] = [];
+  const tModals = getTranslations(lang).modals;
 
   const addShiftSlots = (startStr: string, endStr: string) => {
     const shiftStart = parseTimeToMinutes(startStr);
@@ -463,64 +816,43 @@ export function generateAvailableTimeSlots({
 
     if (shiftEnd <= shiftStart) return;
 
-    // A slot is offered if current + serviceDuration <= shiftEnd
     for (let current = shiftStart; current + duration <= shiftEnd; current += step) {
       const slotStart = current;
       const slotEnd = current + duration;
-      const timeLabel = formatMinutesToTime(current);
 
-      // Count appointments that overlap with this candidate slot window: [slotStart, slotEnd)
-      let overlappingCount = 0;
-      let groomerConflict = false;
-
-      for (const apt of activeAppointmentsOnDate) {
-        const aptStart = parseTimeToMinutes(apt.time);
-        const aptDuration = getAppointmentDuration(apt);
-        const aptEnd = aptStart + aptDuration;
-
-        // Two intervals [A_start, A_end) and [B_start, B_end) overlap iff A_start < B_end && A_end > B_start
-        const hasOverlap = slotStart < aptEnd && slotEnd > aptStart;
-
-        if (hasOverlap) {
-          overlappingCount++;
-
-          if (
-            selectedGroomer &&
-            apt.groomer &&
-            apt.groomer.toLowerCase().trim() === selectedGroomer.toLowerCase().trim()
-          ) {
-            groomerConflict = true;
-          }
-        }
+      if (hasDouble && lunchEndMins > lunchStartMins && slotStart < lunchEndMins && slotEnd > lunchStartMins) {
+        continue;
       }
 
+      const timeLabel = formatMinutesToTime(current);
+      const { overlappingCount, groomerConflict } = countOverlappingAppointmentsForSlot({
+        config,
+        targetDate: selectedDate,
+        startMins: slotStart,
+        durationMin: duration,
+        existingAppointments: activeAppointmentsOnDate,
+        selectedGroomer
+      });
+
       const isAvailable = overlappingCount < capacityLimit && !groomerConflict;
-      const tModals = getTranslations(lang).modals;
 
       slots.push({
         time: timeLabel,
         available: isAvailable,
         bookedCount: overlappingCount,
-        reason: groomerConflict
-          ? tModals.slotFullReason
-          : overlappingCount >= capacityLimit
+        reason: groomerConflict || overlappingCount >= capacityLimit
           ? tModals.slotFullReason
           : undefined
       });
     }
   };
 
-  // Check if double shift is configured and valid
-  const hasDouble =
-    config.hasDoubleShift &&
-    Boolean(config.morningOpen && config.morningClose && config.afternoonOpen && config.afternoonClose);
-
   if (hasDouble) {
-    addShiftSlots(config.morningOpen, config.morningClose);
-    addShiftSlots(config.afternoonOpen, config.afternoonClose);
+    addShiftSlots(resolved.morningOpen, resolved.morningClose);
+    addShiftSlots(resolved.afternoonOpen, resolved.afternoonClose);
   } else {
-    const open = config.openTime || config.morningOpen || '09:00';
-    const close = config.closeTime || config.afternoonClose || '19:00';
+    const open = resolved.openTime || resolved.morningOpen || '08:00';
+    const close = resolved.closeTime || resolved.afternoonClose || resolved.morningClose || '19:00';
     addShiftSlots(open, close);
   }
 
@@ -530,6 +862,7 @@ export function generateAvailableTimeSlots({
 export interface CustomTimeValidationResult {
   isValid: boolean;
   isOutsideHours: boolean;
+  isClosedDay?: boolean;
   isConflict: boolean;
   reason?: string;
   formattedTime12: string; // e.g. "9:15 AM"
@@ -538,10 +871,10 @@ export interface CustomTimeValidationResult {
 
 /**
  * Validates a custom appointment time against:
- * - Salon working hours (morning, lunch break pause, afternoon, or continuous)
+ * - Working days (activeDays)
+ * - Resolved day or general hours (morning, lunch break pause, afternoon, or continuous)
  * - Service duration (must finish before closing or before lunch break begins)
  * - Capacity limit and overlapping active appointments
- * - Groomer conflicts
  */
 export function validateCustomAppointmentTime({
   config,
@@ -549,6 +882,7 @@ export function validateCustomAppointmentTime({
   timeStr,
   serviceDurationMin = 60,
   existingAppointments = [],
+  excludeAppointmentId,
   selectedGroomer,
   lang = 'es-LA'
 }: {
@@ -557,6 +891,7 @@ export function validateCustomAppointmentTime({
   timeStr: string;
   serviceDurationMin?: number;
   existingAppointments?: Appointment[];
+  excludeAppointmentId?: string;
   selectedGroomer?: string;
   lang?: AppLanguage;
 }): CustomTimeValidationResult {
@@ -579,18 +914,27 @@ export function validateCustomAppointmentTime({
     };
   }
 
-  // 1. Business shift hours check
-  const hasDouble =
-    config.hasDoubleShift &&
-    Boolean(config.morningOpen && config.morningClose && config.afternoonOpen && config.afternoonClose);
+  const resolved = resolveScheduleForDate(config, selectedDate);
+  if (!resolved.isWorkingDay) {
+    return {
+      isValid: false,
+      isOutsideHours: true,
+      isClosedDay: true,
+      isConflict: false,
+      reason: tModals.closedDayReason,
+      formattedTime12,
+      formattedTime24
+    };
+  }
 
-  if (hasDouble) {
-    const mStart = parseTimeToMinutes(config.morningOpen || '08:00');
-    const mEnd = parseTimeToMinutes(config.morningClose || '12:30');
-    const aStart = parseTimeToMinutes(config.afternoonOpen || '14:00');
-    const aEnd = parseTimeToMinutes(config.afternoonClose || '19:30');
-    const lStart = parseTimeToMinutes(config.lunchStart || config.morningClose || '12:30');
-    const lEnd = parseTimeToMinutes(config.lunchEnd || config.afternoonOpen || '13:30');
+  // 1. Business shift hours check
+  if (resolved.hasDoubleShift) {
+    const mStart = parseTimeToMinutes(resolved.morningOpen || '08:00');
+    const mEnd = parseTimeToMinutes(resolved.morningClose || '12:30');
+    const aStart = parseTimeToMinutes(resolved.afternoonOpen || '14:00');
+    const aEnd = parseTimeToMinutes(resolved.afternoonClose || '19:30');
+    const lStart = parseTimeToMinutes(resolved.lunchStart || resolved.morningClose || '12:30');
+    const lEnd = parseTimeToMinutes(resolved.lunchEnd || resolved.afternoonOpen || '13:30');
 
     // Check if it overlaps with lunch pause
     if (lEnd > lStart && startMins < lEnd && endMins > lStart) {
@@ -618,8 +962,8 @@ export function validateCustomAppointmentTime({
       };
     }
   } else {
-    const openMins = parseTimeToMinutes(config.openTime || config.morningOpen || '09:00');
-    const closeMins = parseTimeToMinutes(config.closeTime || config.afternoonClose || '19:00');
+    const openMins = parseTimeToMinutes(resolved.openTime || resolved.morningOpen || '08:00');
+    const closeMins = parseTimeToMinutes(resolved.closeTime || resolved.afternoonClose || resolved.morningClose || '19:00');
 
     if (startMins < openMins || endMins > closeMins) {
       return {
@@ -634,47 +978,16 @@ export function validateCustomAppointmentTime({
   }
 
   // 2. Capacity & Overlaps check
-  const capacityLimit =
-    config.allowSimultaneousStaff === false
-      ? 1
-      : Math.max(1, config.simultaneousCapacity || 2);
-
-  const activeAppointmentsOnDate = existingAppointments.filter((a) => {
-    if (!a || !(a.time || '').trim()) return false;
-    if (!isAppointmentConsumingQuota(a)) return false;
-    return isDateMatching(a.date, selectedDate);
+  const capacityLimit = getSlotBookingCapacity(config);
+  const { overlappingCount, groomerConflict } = countOverlappingAppointmentsForSlot({
+    config,
+    targetDate: selectedDate,
+    startMins,
+    durationMin: duration,
+    existingAppointments,
+    excludeAppointmentId,
+    selectedGroomer
   });
-
-  const getAppointmentDuration = (apt: Appointment): number => {
-    if (!config.services) return 60;
-    const matched = config.services.find(
-      (s) => s.name?.toLowerCase().trim() === apt.serviceName?.toLowerCase().trim()
-    );
-    return matched?.durationMin || 60;
-  };
-
-  let overlappingCount = 0;
-  let groomerConflict = false;
-
-  for (const apt of activeAppointmentsOnDate) {
-    const aptStart = parseTimeToMinutes(apt.time);
-    const aptDuration = getAppointmentDuration(apt);
-    const aptEnd = aptStart + aptDuration;
-
-    const hasOverlap = startMins < aptEnd && endMins > aptStart;
-
-    if (hasOverlap) {
-      overlappingCount++;
-
-      if (
-        selectedGroomer &&
-        apt.groomer &&
-        apt.groomer.toLowerCase().trim() === selectedGroomer.toLowerCase().trim()
-      ) {
-        groomerConflict = true;
-      }
-    }
-  }
 
   if (groomerConflict) {
     return {

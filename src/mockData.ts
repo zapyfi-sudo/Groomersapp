@@ -150,13 +150,15 @@ export const INITIAL_SALON_CONFIG: SalonConfig = {
   googleMapsPlaceName: 'Peluquería Canina Luna - Almagro, CABA',
   googleMapsUrl: 'https://maps.google.com/?q=-34.603722,-58.423145',
   coordinates: '-34.603722, -58.423145',
-  allowSimultaneousStaff: true,
-  maxSimultaneousAppointments: 2,
+  allowMultipleBookingsPerSlot: false,
+  maxBookingsPerSlot: 2,
+  allowSimultaneousStaff: false,
+  maxSimultaneousAppointments: 1,
   workingDays: 'Lunes a Sábado',
   openTime: '08:00 hs',
   closeTime: '19:30 hs',
   currency: 'ARS',
-  simultaneousCapacity: 2, // 2 simultaneous groomers by default (Carlos Morales and Mariana V.)
+  simultaneousCapacity: 1,
   staffMembers: [
     { id: 'st-1', name: 'Carlos Morales', role: 'Estilista Principal (Corte & Spa)', active: true, shiftAvailability: 'todo_el_dia' },
     { id: 'st-2', name: 'Mariana V.', role: 'Especialista en Baño y Deslanado', active: true, shiftAvailability: 'todo_el_dia' },
@@ -169,6 +171,7 @@ export const INITIAL_SALON_CONFIG: SalonConfig = {
   hasDoubleShift: true,
   bookingSlug: 'agendacan.app/peluquerialuna',
   activeDays: ['L', 'M', 'X', 'J', 'V'],
+  customizeHoursByDay: false,
   staffScheduleConfig: {
     allDay: { start: '08:00', end: '18:00' },
     morning: { start: '08:00', end: '13:00' },

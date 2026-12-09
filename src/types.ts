@@ -186,10 +186,26 @@ export interface StaffScheduleConfig {
 export interface StaffMember {
   id: string;
   name: string;
-  role: string; // e.g. "Estilista Principal (Corte y Spa)", "Bañador / Asistente", "Peluquero Canino"
+  role: string; // Libre: escrito por el propietario (sin traducción automática)
   specialty?: string;
+  assignedServiceIds?: string[];
   active: boolean;
   shiftAvailability?: 'todo_el_dia' | 'solo_manana' | 'solo_tarde';
+}
+
+export interface DayScheduleConfig {
+  /** Hora de apertura en jornada continua ("HH:MM") */
+  openTime?: string;
+  /** Hora de cierre en jornada continua ("HH:MM") */
+  closeTime?: string;
+  /** Si este día específico trabaja con doble turno y pausa de almuerzo */
+  hasDoubleShift: boolean;
+  morningOpen: string;
+  morningClose: string;
+  lunchStart?: string;
+  lunchEnd?: string;
+  afternoonOpen: string;
+  afternoonClose: string;
 }
 
 export interface SalonConfig {
@@ -207,6 +223,10 @@ export interface SalonConfig {
   googleMapsUrl?: string;
   googleMapsPlaceName?: string;
   coordinates?: string;
+  /** Control explícito de múltiples reservas simultáneas en el mismo horario (default false => 1 reserva por horario) */
+  allowMultipleBookingsPerSlot?: boolean;
+  /** Límite máximo de reservas en el mismo horario cuando allowMultipleBookingsPerSlot === true (cualquier entero >= 2) */
+  maxBookingsPerSlot?: number;
   allowSimultaneousStaff?: boolean;
   maxSimultaneousAppointments?: number;
   workingDays: string;
@@ -214,7 +234,7 @@ export interface SalonConfig {
   closeTime: string;
   currency: string;
   services: SalonService[];
-  simultaneousCapacity: number; // e.g. 1 (solo groomer), 2 (2 groomers), 3+ (large team)
+  simultaneousCapacity: number; // Sincronizado con getSlotBookingCapacity(config)
   staffMembers?: StaffMember[];
   staffScheduleConfig?: StaffScheduleConfig;
   reviews?: ClientReview[];
@@ -232,6 +252,10 @@ export interface SalonConfig {
   bookingSlug: string;
   reviewSlug?: string;
   activeDays: string[];
+  /** Permite definir horarios independientes para cada día laborable en modalidad de horarios específicos */
+  customizeHoursByDay?: boolean;
+  /** Horarios personalizados por día de la semana ('L','M','X','J','V','S','D') */
+  customHoursByDay?: Partial<Record<'L' | 'M' | 'X' | 'J' | 'V' | 'S' | 'D', DayScheduleConfig>>;
   /**
    * Modalidad de reserva:
    * - true o undefined (por defecto para compatibilidad): Reservas con horario específico.
@@ -294,6 +318,8 @@ export interface Appointment {
   saleRecordId?: string; // ID of the associated sale record
   petSnapshot?: Partial<Pet>; // Preserves full pet details from public/agenda booking until ficha creation
   createdFromPublic?: boolean;
+  /** Duración estimada en minutos del servicio reservado para calcular superposiciones reales */
+  serviceDurationMin?: number;
   /** Modalidad con la que se registró la cita ('specific_time' | 'daily_quota') */
   bookingMode?: 'specific_time' | 'daily_quota';
   /** Indica cita sin horario asignado que se atiende por orden de llegada */

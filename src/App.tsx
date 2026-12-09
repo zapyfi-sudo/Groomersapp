@@ -58,6 +58,7 @@ import { PublicBookingPage } from './components/PublicBookingPage';
 import { PublicReviewPage } from './components/PublicReviewPage';
 import { NewAppointmentView } from './components/NewAppointmentView';
 import { sortPetsByAgendaDate } from './utils/petSorting';
+import { getSlotBookingCapacity } from './utils/scheduleUtils';
 
 import { decodePublicProfileToken, extractSlugOnly, slugify } from './utils/slugUtils';
 import {
@@ -464,6 +465,44 @@ export default function App() {
                   activeDays: localStrictlyNewer
                     ? (prev.activeDays ?? profile.config.activeDays)
                     : (profile.config.activeDays ?? prev.activeDays),
+                  customizeHoursByDay: localStrictlyNewer
+                    ? (prev.customizeHoursByDay !== undefined ? prev.customizeHoursByDay : profile.config.customizeHoursByDay)
+                    : (profile.config.customizeHoursByDay !== undefined ? profile.config.customizeHoursByDay : prev.customizeHoursByDay),
+                  customHoursByDay: localStrictlyNewer
+                    ? (prev.customHoursByDay ?? profile.config.customHoursByDay)
+                    : (profile.config.customHoursByDay ?? prev.customHoursByDay),
+                  openTime: localStrictlyNewer ? (prev.openTime || profile.config.openTime) : (profile.config.openTime || prev.openTime),
+                  closeTime: localStrictlyNewer ? (prev.closeTime || profile.config.closeTime) : (profile.config.closeTime || prev.closeTime),
+                  hasDoubleShift: localStrictlyNewer
+                    ? (prev.hasDoubleShift !== undefined ? prev.hasDoubleShift : profile.config.hasDoubleShift)
+                    : (profile.config.hasDoubleShift !== undefined ? profile.config.hasDoubleShift : prev.hasDoubleShift),
+                  morningOpen: localStrictlyNewer ? (prev.morningOpen || profile.config.morningOpen) : (profile.config.morningOpen || prev.morningOpen),
+                  morningClose: localStrictlyNewer ? (prev.morningClose || profile.config.morningClose) : (profile.config.morningClose || prev.morningClose),
+                  lunchStart: localStrictlyNewer ? (prev.lunchStart || profile.config.lunchStart) : (profile.config.lunchStart || prev.lunchStart),
+                  lunchEnd: localStrictlyNewer ? (prev.lunchEnd || profile.config.lunchEnd) : (profile.config.lunchEnd || prev.lunchEnd),
+                  afternoonOpen: localStrictlyNewer ? (prev.afternoonOpen || profile.config.afternoonOpen) : (profile.config.afternoonOpen || prev.afternoonOpen),
+                  afternoonClose: localStrictlyNewer ? (prev.afternoonClose || profile.config.afternoonClose) : (profile.config.afternoonClose || prev.afternoonClose),
+                  appointmentIntervalMinutes: localStrictlyNewer
+                    ? (prev.appointmentIntervalMinutes ?? profile.config.appointmentIntervalMinutes)
+                    : (profile.config.appointmentIntervalMinutes ?? prev.appointmentIntervalMinutes),
+                  allowMultipleBookingsPerSlot: localStrictlyNewer
+                    ? (prev.allowMultipleBookingsPerSlot !== undefined ? prev.allowMultipleBookingsPerSlot : profile.config.allowMultipleBookingsPerSlot)
+                    : (profile.config.allowMultipleBookingsPerSlot !== undefined ? profile.config.allowMultipleBookingsPerSlot : prev.allowMultipleBookingsPerSlot),
+                  maxBookingsPerSlot: localStrictlyNewer
+                    ? (prev.maxBookingsPerSlot ?? profile.config.maxBookingsPerSlot)
+                    : (profile.config.maxBookingsPerSlot ?? prev.maxBookingsPerSlot),
+                  allowSimultaneousStaff: localStrictlyNewer
+                    ? (prev.allowSimultaneousStaff !== undefined ? prev.allowSimultaneousStaff : profile.config.allowSimultaneousStaff)
+                    : (profile.config.allowSimultaneousStaff !== undefined ? profile.config.allowSimultaneousStaff : prev.allowSimultaneousStaff),
+                  maxSimultaneousAppointments: localStrictlyNewer
+                    ? (prev.maxSimultaneousAppointments ?? profile.config.maxSimultaneousAppointments)
+                    : (profile.config.maxSimultaneousAppointments ?? prev.maxSimultaneousAppointments),
+                  simultaneousCapacity: localStrictlyNewer
+                    ? (prev.simultaneousCapacity ?? profile.config.simultaneousCapacity)
+                    : (profile.config.simultaneousCapacity ?? prev.simultaneousCapacity),
+                  staffMembers: localStrictlyNewer
+                    ? (Array.isArray(prev.staffMembers) ? prev.staffMembers : profile.config.staffMembers)
+                    : (Array.isArray(profile.config.staffMembers) ? profile.config.staffMembers : prev.staffMembers),
                   services: mergedServices,
                   reviews: mergedReviews,
                   updatedAt: localStrictlyNewer
@@ -1013,6 +1052,44 @@ export default function App() {
             activeDays: localStrictlyNewer
               ? (prev.activeDays ?? profile.config.activeDays)
               : (profile.config.activeDays ?? prev.activeDays),
+            customizeHoursByDay: localStrictlyNewer
+              ? (prev.customizeHoursByDay !== undefined ? prev.customizeHoursByDay : profile.config.customizeHoursByDay)
+              : (profile.config.customizeHoursByDay !== undefined ? profile.config.customizeHoursByDay : prev.customizeHoursByDay),
+            customHoursByDay: localStrictlyNewer
+              ? (prev.customHoursByDay ?? profile.config.customHoursByDay)
+              : (profile.config.customHoursByDay ?? prev.customHoursByDay),
+            openTime: localStrictlyNewer ? (prev.openTime || profile.config.openTime) : (profile.config.openTime || prev.openTime),
+            closeTime: localStrictlyNewer ? (prev.closeTime || profile.config.closeTime) : (profile.config.closeTime || prev.closeTime),
+            hasDoubleShift: localStrictlyNewer
+              ? (prev.hasDoubleShift !== undefined ? prev.hasDoubleShift : profile.config.hasDoubleShift)
+              : (profile.config.hasDoubleShift !== undefined ? profile.config.hasDoubleShift : prev.hasDoubleShift),
+            morningOpen: localStrictlyNewer ? (prev.morningOpen || profile.config.morningOpen) : (profile.config.morningOpen || prev.morningOpen),
+            morningClose: localStrictlyNewer ? (prev.morningClose || profile.config.morningClose) : (profile.config.morningClose || prev.morningClose),
+            lunchStart: localStrictlyNewer ? (prev.lunchStart || profile.config.lunchStart) : (profile.config.lunchStart || prev.lunchStart),
+            lunchEnd: localStrictlyNewer ? (prev.lunchEnd || profile.config.lunchEnd) : (profile.config.lunchEnd || prev.lunchEnd),
+            afternoonOpen: localStrictlyNewer ? (prev.afternoonOpen || profile.config.afternoonOpen) : (profile.config.afternoonOpen || prev.afternoonOpen),
+            afternoonClose: localStrictlyNewer ? (prev.afternoonClose || profile.config.afternoonClose) : (profile.config.afternoonClose || prev.afternoonClose),
+            appointmentIntervalMinutes: localStrictlyNewer
+              ? (prev.appointmentIntervalMinutes ?? profile.config.appointmentIntervalMinutes)
+              : (profile.config.appointmentIntervalMinutes ?? prev.appointmentIntervalMinutes),
+            allowMultipleBookingsPerSlot: localStrictlyNewer
+              ? (prev.allowMultipleBookingsPerSlot !== undefined ? prev.allowMultipleBookingsPerSlot : profile.config.allowMultipleBookingsPerSlot)
+              : (profile.config.allowMultipleBookingsPerSlot !== undefined ? profile.config.allowMultipleBookingsPerSlot : prev.allowMultipleBookingsPerSlot),
+            maxBookingsPerSlot: localStrictlyNewer
+              ? (prev.maxBookingsPerSlot ?? profile.config.maxBookingsPerSlot)
+              : (profile.config.maxBookingsPerSlot ?? prev.maxBookingsPerSlot),
+            allowSimultaneousStaff: localStrictlyNewer
+              ? (prev.allowSimultaneousStaff !== undefined ? prev.allowSimultaneousStaff : profile.config.allowSimultaneousStaff)
+              : (profile.config.allowSimultaneousStaff !== undefined ? profile.config.allowSimultaneousStaff : prev.allowSimultaneousStaff),
+            maxSimultaneousAppointments: localStrictlyNewer
+              ? (prev.maxSimultaneousAppointments ?? profile.config.maxSimultaneousAppointments)
+              : (profile.config.maxSimultaneousAppointments ?? prev.maxSimultaneousAppointments),
+            simultaneousCapacity: localStrictlyNewer
+              ? (prev.simultaneousCapacity ?? profile.config.simultaneousCapacity)
+              : (profile.config.simultaneousCapacity ?? prev.simultaneousCapacity),
+            staffMembers: localStrictlyNewer
+              ? (Array.isArray(prev.staffMembers) ? prev.staffMembers : profile.config.staffMembers)
+              : (Array.isArray(profile.config.staffMembers) ? profile.config.staffMembers : prev.staffMembers),
             reviews: mergedReviews,
             updatedAt: localStrictlyNewer
               ? prev.updatedAt
@@ -1389,7 +1466,13 @@ export default function App() {
         petSnapshotPayload
       );
 
-      if (!saveResult.success && (saveResult.code === 'DAILY_QUOTA_FULL' || saveResult.code === 'CLOSED_DAY')) {
+      if (
+        !saveResult.success &&
+        (saveResult.code === 'SLOT_FULL' ||
+          saveResult.code === 'DAILY_QUOTA_FULL' ||
+          saveResult.code === 'CLOSED_DAY' ||
+          saveResult.code === 'OUTSIDE_HOURS')
+      ) {
         // Roll back optimistic state on quota conflict
         setAppointments(prevAppointments);
         setPets(prevPets);
@@ -1892,7 +1975,7 @@ export default function App() {
             salonName={salonConfig.name}
             salonAddress={salonConfig.address}
             salonPhone={salonConfig.phone}
-            simultaneousCapacity={salonConfig.allowSimultaneousStaff === false ? 1 : salonConfig.simultaneousCapacity || 2}
+            simultaneousCapacity={getSlotBookingCapacity(salonConfig)}
             existingAppointments={appointments}
             existingPets={pets}
             isOnlineClientPortal={false}

@@ -117,7 +117,242 @@ function isServerAptConsumingQuota(apt: any): boolean {
   if (!apt) return false;
   const st = String(apt.status || '').toLowerCase().trim();
   const lbl = String(apt.statusLabel || '').toUpperCase().trim();
-  return st !== 'cancelada' && st !== 'cancelled' && lbl !== 'CANCELADA' && lbl !== 'CANCELLED' && lbl !== 'ANULADA';
+  return (
+    st !== 'cancelada' &&
+    st !== 'cancelled' &&
+    st !== 'rechazada' &&
+    st !== 'anulada' &&
+    lbl !== 'CANCELADA' &&
+    lbl !== 'CANCELLED' &&
+    lbl !== 'RECHAZADA' &&
+    lbl !== 'ANULADA'
+  );
+}
+
+const MAX_SERVER_SLOT_CAPACITY = 100;
+
+function getServerSlotBookingCapacity(config: any): number {
+  if (!config || config.allowMultipleBookingsPerSlot !== true) {
+    return 1;
+  }
+  const rawMax = Number(
+    config.maxBookingsPerSlot ?? config.simultaneousCapacity ?? config.maxSimultaneousAppointments ?? 2
+  );
+  if (!Number.isFinite(rawMax)) return 2;
+  return Math.max(2, Math.min(MAX_SERVER_SLOT_CAPACITY, Math.floor(rawMax)));
+}
+
+function parseServerTimeToMinutes(timeStr?: string): number | null {
+  if (!timeStr) return null;
+  const clean = String(timeStr).trim().toLowerCase().replace(/\s*hs$/i, '').trim();
+  if (!clean) return null;
+  const isPM = clean.includes('pm') || clean.includes('p.m');
+  const isAM = clean.includes('am') || clean.includes('a.m');
+  const numericPart = clean.replace(/[a-z.\s]/gi, '');
+  const parts = numericPart.split(':');
+  if (parts.length === 0 || !parts[0]) return null;
+  let hours = parseInt(parts[0], 10);
+  const mins = parts[1] ? parseInt(parts[1], 10) : 0;
+  if (!Number.isFinite(hours) || !Number.isFinite(mins)) return null;
+  if (isPM && hours < 12) hours += 12;
+  if (isAM && hours === 12) hours = 0;
+  return hours * 60 + mins;
+}
+
+function getServerAptDurationMinutes(apt: any, config: any): number {
+  const explicit = Number(apt?.serviceDurationMin);
+  if (Number.isFinite(explicit) && explicit > 0) {
+    return Math.max(15, Math.floor(explicit));
+  }
+  const targetName = String(apt?.serviceName || '').toLowerCase().trim();
+  if (targetName && Array.isArray(config?.services)) {
+    const matched = config.services.find(
+      (s: any) => s && String(s.name || '').toLowerCase().trim() === targetName
+    );
+    const dur = Number(matched?.durationMin);
+    if (Number.isFinite(dur) && dur > 0) {
+      return Math.max(15, Math.floor(dur));
+    }
+  }
+  return 60;
+}
+
+function getServerWeekdayLetter(targetDate?: string): string | null {
+  const dateKey = toServerDateKey(targetDate);
+  if (!dateKey) return null;
+  const letters = ['D', 'L', 'M', 'X', 'J', 'V', 'S'];
+  const [y, m, d] = dateKey.split('-').map((n) => parseInt(n, 10));
+  const dt = new Date(y, m - 1, d);
+  if (isNaN(dt.getTime())) return null;
+  return letters[dt.getDay()];
+}
+
+function getServerWorkingDays(config: any): string[] {
+  const validLetters = new Set(['L', 'M', 'X', 'J', 'V', 'S', 'D']);
+  if (Array.isArray(config?.activeDays) && config.activeDays.length > 0) {
+    const valid = config.activeDays.filter((d: any) => typeof d === 'string' && validLetters.has(d));
+    if (valid.length > 0) return valid;
+  }
+  return ['L', 'M', 'X', 'J', 'V', 'S'];
+}
+
+function resolveServerScheduleForDate(config: any, targetDate?: string) {
+  const dayLetter = getServerWeekdayLetter(targetDate);
+  const activeDays = getServerWorkingDays(config);
+  if (dayLetter && !activeDays.includes(dayLetter)) {
+    return { isWorkingDay: false, hasDoubleShift: false };
+  }
+
+  const customDay =
+    config?.customizeHoursByDay === true &&
+    dayLetter &&
+    config?.customHoursByDay &&
+    config.customHoursByDay[dayLetter]
+      ? config.customHoursByDay[dayLetter]
+      : null;
+
+  if (customDay) {
+    const hasDouble =
+      Boolean(customDay.hasDoubleShift) &&
+      Boolean(customDay.morningOpen && customDay.morningClose && customDay.afternoonOpen && customDay.afternoonClose);
+    return {
+      isWorkingDay: true,
+      hasDoubleShift: hasDouble,
+      openTime: customDay.openTime || customDay.morningOpen || config?.openTime || '08:00',
+      closeTime: customDay.closeTime || customDay.afternoonClose || customDay.morningClose || config?.closeTime || '19:00',
+      morningOpen: customDay.morningOpen || customDay.openTime || '08:00',
+      morningClose: customDay.morningClose || '12:30',
+      lunchStart: customDay.lunchStart || customDay.morningClose || '12:30',
+      lunchEnd: customDay.lunchEnd || customDay.afternoonOpen || '13:30',
+      afternoonOpen: customDay.afternoonOpen || '14:00',
+      afternoonClose: customDay.afternoonClose || customDay.closeTime || '19:30'
+    };
+  }
+
+  const hasDouble =
+    Boolean(config?.hasDoubleShift) &&
+    Boolean(config?.morningOpen && config?.morningClose && config?.afternoonOpen && config?.afternoonClose);
+  return {
+    isWorkingDay: true,
+    hasDoubleShift: hasDouble,
+    openTime: config?.openTime || config?.morningOpen || '08:00',
+    closeTime: !hasDouble
+      ? (config?.closeTime || config?.afternoonClose || config?.morningClose || '19:00')
+      : (config?.closeTime || config?.afternoonClose || '19:30'),
+    morningOpen: config?.morningOpen || config?.openTime || '08:00',
+    morningClose: config?.morningClose || '12:30',
+    lunchStart: config?.lunchStart || config?.morningClose || '12:30',
+    lunchEnd: config?.lunchEnd || config?.afternoonOpen || '13:30',
+    afternoonOpen: config?.afternoonOpen || '14:00',
+    afternoonClose: config?.afternoonClose || config?.closeTime || '19:30'
+  };
+}
+
+function validateServerSpecificTimeSlot(
+  config: any,
+  targetDate?: string,
+  timeStr?: string,
+  durationMin: number = 60
+): { valid: boolean; code?: 'CLOSED_DAY' | 'OUTSIDE_HOURS'; error?: string } {
+  const startMins = parseServerTimeToMinutes(timeStr);
+  if (startMins === null) {
+    return { valid: true };
+  }
+  const dur = Math.max(15, Math.floor(durationMin || 60));
+  const endMins = startMins + dur;
+  const resolved = resolveServerScheduleForDate(config, targetDate);
+
+  if (!resolved.isWorkingDay) {
+    return {
+      valid: false,
+      code: 'CLOSED_DAY',
+      error: 'El negocio no atiende en la fecha seleccionada.'
+    };
+  }
+
+  if (resolved.hasDoubleShift) {
+    const mStart = parseServerTimeToMinutes(resolved.morningOpen) ?? 480;
+    const mEnd = parseServerTimeToMinutes(resolved.morningClose) ?? 750;
+    const aStart = parseServerTimeToMinutes(resolved.afternoonOpen) ?? 840;
+    const aEnd = parseServerTimeToMinutes(resolved.afternoonClose) ?? 1170;
+    const lStart = parseServerTimeToMinutes(resolved.lunchStart) ?? mEnd;
+    const lEnd = parseServerTimeToMinutes(resolved.lunchEnd) ?? aStart;
+
+    if (lEnd > lStart && startMins < lEnd && endMins > lStart) {
+      return {
+        valid: false,
+        code: 'OUTSIDE_HOURS',
+        error: 'El horario seleccionado coincide con la pausa de almuerzo.'
+      };
+    }
+
+    const inMorning = startMins >= mStart && endMins <= mEnd;
+    const inAfternoon = startMins >= aStart && endMins <= aEnd;
+    if (!inMorning && !inAfternoon) {
+      return {
+        valid: false,
+        code: 'OUTSIDE_HOURS',
+        error: 'El horario seleccionado está fuera del horario de atención del negocio.'
+      };
+    }
+    return { valid: true };
+  }
+
+  const openMins = parseServerTimeToMinutes(resolved.openTime) ?? 480;
+  const closeMins = parseServerTimeToMinutes(resolved.closeTime) ?? 1140;
+  if (startMins < openMins || endMins > closeMins) {
+    return {
+      valid: false,
+      code: 'OUTSIDE_HOURS',
+      error: 'El horario seleccionado está fuera del horario de atención del negocio.'
+    };
+  }
+
+  return { valid: true };
+}
+
+function checkServerSlotOverlapAvailability(
+  config: any,
+  appointments: any[],
+  targetApt: any,
+  excludeAppointmentId?: string
+): { available: boolean; limit: number; occupied: number; remaining: number } {
+  const limit = getServerSlotBookingCapacity(config);
+  const startMins = parseServerTimeToMinutes(targetApt?.time);
+  if (startMins === null) {
+    return { available: true, limit, occupied: 0, remaining: limit };
+  }
+  const targetDuration = getServerAptDurationMinutes(targetApt, config);
+  const endMins = startMins + targetDuration;
+  const targetDateKey = toServerDateKey(targetApt?.date);
+  const seenIds = new Set<string>();
+  let occupied = 0;
+
+  for (const a of appointments || []) {
+    if (!a) continue;
+    if (excludeAppointmentId && a.id === excludeAppointmentId) continue;
+    if (a.id) {
+      if (seenIds.has(a.id)) continue;
+      seenIds.add(a.id);
+    }
+    if (!isServerAptConsumingQuota(a)) continue;
+    if (!String(a.time || '').trim()) continue;
+    const aKey = toServerDateKey(a.date);
+    const sameDate = targetDateKey && aKey
+      ? aKey === targetDateKey
+      : Boolean(a.date && targetApt?.date && String(a.date).trim() === String(targetApt.date).trim());
+    if (!sameDate) continue;
+
+    const aStart = parseServerTimeToMinutes(a.time);
+    if (aStart === null) continue;
+    const aEnd = aStart + getServerAptDurationMinutes(a, config);
+    if (startMins < aEnd && endMins > aStart) {
+      occupied++;
+    }
+  }
+
+  const remaining = Math.max(0, limit - occupied);
+  return { available: occupied < limit, limit, occupied, remaining };
 }
 
 function getServerDailyQuotaAvailability(config: any, appointments: any[], targetDate?: string) {
@@ -391,10 +626,18 @@ useSpecificTimeBooking: ${business ? String(business.config?.useSpecificTimeBook
       ...restConfig
     } = business.config || {};
 
+    const resolvedCap = getServerSlotBookingCapacity(business.config);
     const sanitizedConfig = {
       ...restConfig,
       id: business.businessId,
       currency: business.config?.currency || 'USD',
+      allowMultipleBookingsPerSlot: business.config?.allowMultipleBookingsPerSlot === true,
+      maxBookingsPerSlot: business.config?.maxBookingsPerSlot,
+      allowSimultaneousStaff: business.config?.allowMultipleBookingsPerSlot === true,
+      simultaneousCapacity: resolvedCap,
+      maxSimultaneousAppointments: resolvedCap,
+      customizeHoursByDay: business.config?.customizeHoursByDay === true,
+      customHoursByDay: business.config?.customHoursByDay || {},
       services: allServices,
       reviews: safeReviews,
       updatedAt: resolvedUpdatedAt
@@ -409,6 +652,7 @@ useSpecificTimeBooking: ${business ? String(business.config?.useSpecificTimeBook
       statusLabel: a.statusLabel || 'POR CONFIRMAR',
       groomer: a.groomer || '',
       serviceName: a.serviceName || '',
+      serviceDurationMin: getServerAptDurationMinutes(a, business.config),
       bookingMode: a.bookingMode,
       isArrivalOrder: a.isArrivalOrder
     }));
@@ -497,6 +741,8 @@ app.post('/api/businesses', (req, res) => {
     currency: config.currency || existing.config?.currency || 'USD',
     services: config.services !== undefined ? config.services : (existing.config?.services || []),
     dailyQuotaByDay: config.dailyQuotaByDay !== undefined ? config.dailyQuotaByDay : (existing.config?.dailyQuotaByDay || {}),
+    customizeHoursByDay: config.customizeHoursByDay !== undefined ? config.customizeHoursByDay === true : (existing.config?.customizeHoursByDay === true),
+    customHoursByDay: config.customHoursByDay !== undefined ? config.customHoursByDay : (existing.config?.customHoursByDay || {}),
     reviews: mergedReviews,
     updatedAt: resolvedUpdatedAt
   };
@@ -669,6 +915,7 @@ app.post('/api/businesses/:idOrSlug/appointments', (req, res) => {
   const duplicateIdx = existingAptIdx >= 0
     ? existingAptIdx
     : apts.findIndex((a: any) =>
+        isServerAptConsumingQuota(a) &&
         a.petName?.trim().toLowerCase() === enrichedAppointment.petName?.trim().toLowerCase() &&
         a.tutorName?.trim().toLowerCase() === enrichedAppointment.tutorName?.trim().toLowerCase() &&
         a.date === enrichedAppointment.date &&
@@ -676,9 +923,14 @@ app.post('/api/businesses/:idOrSlug/appointments', (req, res) => {
         a.serviceName === enrichedAppointment.serviceName
       );
 
-  // Enforce daily quota limit atomically when business works by daily quotas (without specific time)
+  const prevExisting = existingAptIdx >= 0 ? apts[existingAptIdx] : null;
+  const isNewConsuming =
+    isServerAptConsumingQuota(enrichedAppointment) &&
+    ((existingAptIdx < 0 && duplicateIdx < 0) || (prevExisting && !isServerAptConsumingQuota(prevExisting)));
+
+  // Enforce daily quota OR specific-time slot overlap capacity atomically
   const isDailyQuotaMode = business.config?.useSpecificTimeBooking === false;
-  if (isDailyQuotaMode && existingAptIdx < 0 && duplicateIdx < 0 && isServerAptConsumingQuota(enrichedAppointment)) {
+  if (isDailyQuotaMode && isNewConsuming) {
     const quota = getServerDailyQuotaAvailability(business.config, apts, enrichedAppointment.date);
     if (!quota.isWorkingDay) {
       res.status(409).json({
@@ -698,6 +950,41 @@ app.post('/api/businesses/:idOrSlug/appointments', (req, res) => {
         error: 'Sin cupos disponibles para esta fecha.',
         limit: quota.limit,
         occupied: quota.occupied,
+        remaining: 0
+      });
+      return;
+    }
+  } else if (!isDailyQuotaMode && isNewConsuming && String(enrichedAppointment.time || '').trim()) {
+    const timeCheck = validateServerSpecificTimeSlot(
+      business.config,
+      enrichedAppointment.date,
+      enrichedAppointment.time,
+      getServerAptDurationMinutes(enrichedAppointment, business.config)
+    );
+    if (!timeCheck.valid) {
+      res.status(409).json({
+        success: false,
+        code: timeCheck.code || 'OUTSIDE_HOURS',
+        error: timeCheck.error || 'El horario seleccionado no está disponible.',
+        limit: 0,
+        occupied: 0,
+        remaining: 0
+      });
+      return;
+    }
+    const slotCheck = checkServerSlotOverlapAvailability(
+      business.config,
+      apts,
+      enrichedAppointment,
+      prevExisting?.id
+    );
+    if (!slotCheck.available) {
+      res.status(409).json({
+        success: false,
+        code: 'SLOT_FULL',
+        error: 'Este horario ya alcanzó su capacidad máxima. Por favor elige otro horario disponible.',
+        limit: slotCheck.limit,
+        occupied: slotCheck.occupied,
         remaining: 0
       });
       return;
@@ -1011,11 +1298,71 @@ app.patch('/api/businesses/:idOrSlug/appointments/:appointmentId', (req, res) =>
   }
 
   const existingApt = apts[idx];
-  apts[idx] = {
+  const candidateApt = {
     ...existingApt,
     ...patchData,
     updatedAt: new Date().toISOString()
   };
+
+  // Enforce slot capacity if rescheduling date/time or reactivating from cancelled
+  const wasConsuming = isServerAptConsumingQuota(existingApt);
+  const nowConsuming = isServerAptConsumingQuota(candidateApt);
+  const dateOrTimeChanged =
+    (patchData.date !== undefined && patchData.date !== existingApt.date) ||
+    (patchData.time !== undefined && patchData.time !== existingApt.time);
+
+  if (nowConsuming && (!wasConsuming || dateOrTimeChanged)) {
+    const isDailyQuotaMode = business.config?.useSpecificTimeBooking === false;
+    if (isDailyQuotaMode) {
+      const quota = getServerDailyQuotaAvailability(
+        business.config,
+        apts.filter((a: any) => a.id !== appointmentId),
+        candidateApt.date
+      );
+      if (!quota.isWorkingDay) {
+        res.status(409).json({ success: false, code: 'CLOSED_DAY', error: 'El negocio no atiende en la fecha seleccionada.' });
+        return;
+      }
+      if (quota.isFull) {
+        res.status(409).json({ success: false, code: 'DAILY_QUOTA_FULL', error: 'Sin cupos disponibles para esta fecha.' });
+        return;
+      }
+    } else if (String(candidateApt.time || '').trim()) {
+      const timeCheck = validateServerSpecificTimeSlot(
+        business.config,
+        candidateApt.date,
+        candidateApt.time,
+        getServerAptDurationMinutes(candidateApt, business.config)
+      );
+      if (!timeCheck.valid) {
+        res.status(409).json({
+          success: false,
+          code: timeCheck.code || 'OUTSIDE_HOURS',
+          error: timeCheck.error || 'El horario seleccionado no está disponible.'
+        });
+        return;
+      }
+      const slotCheck = checkServerSlotOverlapAvailability(
+        business.config,
+        apts,
+        candidateApt,
+        appointmentId
+      );
+      if (!slotCheck.available) {
+        res.status(409).json({
+          success: false,
+          code: 'SLOT_FULL',
+          error: 'Este horario ya alcanzó su capacidad máxima. Por favor elige otro horario disponible.',
+          limit: slotCheck.limit,
+          occupied: slotCheck.occupied,
+          remaining: 0
+        });
+        return;
+      }
+    }
+  }
+
+  apts[idx] = candidateApt;
 
   // If service started with a valid recorded amount, also ensure sale is recorded in business.sales
   const isStarted = patchData.status === 'en_salon' || patchData.status === 'en_corte' || existingApt.status === 'en_salon';
